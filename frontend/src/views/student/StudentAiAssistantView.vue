@@ -1,0 +1,911 @@
+<script setup lang="ts">
+import { nextTick, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { MagicStick, ChatDotRound, Promotion, Star, Document, Reading } from '@element-plus/icons-vue'
+import { aiChat, aiChatStream } from '../../api/ai'
+import { getMyCourses, getStudentReport, type StudentReport } from '../../api/student'
+import { ElMessage } from 'element-plus'
+
+interface ChatMessage {
+  id: number
+  role: 'user' | 'assistant'
+  content: string
+  time: string
+  typing?: boolean
+}
+
+interface ConversationItem {
+  id: number
+  title: string
+  time: string
+  messages: ChatMessage[]
+}
+
+interface CourseInfo {
+  id: number
+  className: string
+  semester: string
+  courseInfo: Record<string, unknown>
+  status: string
+  resourceCount: number
+  taskCount: number
+  completedTasks: number
+  courseName?: string
+  teacherName?: string
+}
+
+const chatInput = ref('')
+const chatMessages = ref<ChatMessage[]>([])
+const conversationHistory = ref<ConversationItem[]>([])
+const isTyping = ref(false)
+const chatContainerRef = ref<HTMLElement | null>(null)
+const route = useRoute()
+const router = useRouter()
+const aiHomeReplyKey = 'student-home-ai-reply'
+
+// 上下文数据
+const courses = ref<CourseInfo[]>([])
+const reportData = ref<StudentReport | null>(null)
+
+const quickQuestions = [
+  { label: '分析学习情况', prompt: '分析我的学习情况', icon: Star, color: '#8b5cf6', contextKey: 'report' },
+  { label: '推荐学习资源', prompt: '推荐学习资源', icon: Reading, color: '#3b82f6', contextKey: 'courses' },
+  { label: '复习知识点', prompt: '帮我复习知识点', icon: Document, color: '#10b981', contextKey: 'courses' },
+  { label: '课程答疑', prompt: '解答课程问题', icon: ChatDotRound, color: '#f59e0b', contextKey: 'courses' },
+]
+
+function formatTime(date: Date): string {
+  return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`
+}
+
+// 获取上下文数据
+async function fetchContextData() {
+  try {
+    const [courseRes, reportRes] = await Promise.all([
+      getMyCourses(),
+      getStudentReport()
+    ])
+    courses.value = courseRes.data || []
+    reportData.value = reportRes.data
+  } catch {
+    // 静默失败，不影响正常使用
+  }
+}
+
+// 构建上下文字符串
+function buildContext(contextKey?: string): string | undefined {
+  if (!contextKey) return undefined
+
+  if (contextKey === 'courses' && courses.value.length > 0) {
+    const courseList = courses.value.map(c =>
+      `- ${c.courseName || c.className}（教师：${c.teacherName || '未知'}，任务：${c.completedTasks}/${c.taskCount}）`
+    ).join('\n')
+    return `学生加入的课程：\n${courseList}`
+  }
+
+  if (contextKey === 'report' && reportData.value) {
+    const r = reportData.value
+    return `学生学习情况：
+- 任务完成率：${r.completionRate}%（已完成 ${r.completedTasks}/${r.totalTasks} 项）
+- 平均成绩：${r.averageScore} 分
+- 学习时长：${r.studyHours} 小时
+- 所属班级数：${r.classCount} 个`
+  }
+
+  return undefined
+}
+
+function scrollToBottom() {
+  nextTick(() => {
+    if (chatContainerRef.value) {
+      chatContainerRef.value.scrollTop = chatContainerRef.value.scrollHeight
+    }
+  })
+}
+
+function wait(ms: number) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms))
+}
+
+async function streamTextToMessage(message: ChatMessage, content: string) {
+  message.content = ''
+  // 用渐进式批次模拟流式，每批一段话而非逐字
+  const batchSize = Math.max(1, Math.floor(content.length / 8))
+  let pos = 0
+  while (pos < content.length) {
+    const end = Math.min(pos + batchSize, content.length)
+    // 尽量在标点后断句
+    let breakAt = end
+    if (end < content.length) {
+      const afterEnd = content.slice(end, end + 6)
+      const punctIndex = afterEnd.search(/[。！？\n.!?]/)
+      if (punctIndex >= 0) breakAt = end + punctIndex + 1
+    }
+    message.content = content.slice(0, breakAt)
+    pos = breakAt
+    scrollToBottom()
+    await wait(30)
+  }
+  message.content = content
+}
+
+async function handleSend(message?: string, context?: string) {
+  const text = message || chatInput.value.trim()
+  if (!text || isTyping.value) return
+
+  const userMsg: ChatMessage = {
+    id: Date.now(),
+    role: 'user',
+    content: text,
+    time: formatTime(new Date()),
+  }
+  chatMessages.value.push(userMsg)
+  chatInput.value = ''
+  scrollToBottom()
+
+  isTyping.value = true
+
+  const typingMsg: ChatMessage = {
+    id: Date.now() + 1,
+    role: 'assistant',
+    content: '',
+    time: formatTime(new Date()),
+    typing: true,
+  }
+  chatMessages.value.push(typingMsg)
+  scrollToBottom()
+
+  try {
+    await aiChatStream(text, (chunk) => {
+      typingMsg.content += chunk
+      scrollToBottom()
+    }, context)
+  } catch {
+    try {
+      const res = await aiChat(text, context)
+      await streamTextToMessage(typingMsg, res.data.reply)
+    } catch {
+      typingMsg.content = '抱歉，AI 服务暂时不可用，请稍后再试。'
+      ElMessage.error('AI 服务请求失败')
+    }
+  } finally {
+    typingMsg.typing = false
+    isTyping.value = false
+    scrollToBottom()
+  }
+}
+
+async function sendInitialQuestionFromRoute() {
+  const question = typeof route.query.question === 'string' ? route.query.question.trim() : ''
+  if (!question) return
+
+  const homeReply = sessionStorage.getItem(aiHomeReplyKey) || ''
+  sessionStorage.removeItem(aiHomeReplyKey)
+  if (homeReply.trim()) {
+    const userMsg: ChatMessage = {
+      id: Date.now(),
+      role: 'user',
+      content: question,
+      time: formatTime(new Date()),
+    }
+    const assistantMsg: ChatMessage = {
+      id: Date.now() + 1,
+      role: 'assistant',
+      content: '',
+      time: formatTime(new Date()),
+      typing: true,
+    }
+    chatMessages.value = [
+      userMsg,
+      assistantMsg,
+    ]
+    scrollToBottom()
+    isTyping.value = true
+    await streamTextToMessage(assistantMsg, homeReply)
+    assistantMsg.typing = false
+    isTyping.value = false
+  } else {
+    await handleSend(question)
+  }
+
+  await router.replace({ path: route.path })
+}
+
+function handleQuickQuestion(question: string, contextKey?: string) {
+  const context = buildContext(contextKey)
+  handleSend(question, context)
+}
+
+function handleKeydown(e: KeyboardEvent) {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault()
+    handleSend()
+  }
+}
+
+function clearChat() {
+  chatMessages.value = []
+  scrollToBottom()
+}
+
+function cloneMessages(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((item) => ({ ...item }))
+}
+
+function getConversationTitle(messages: ChatMessage[]): string {
+  const firstUserMessage = messages.find((item) => item.role === 'user')?.content || '新对话'
+  return firstUserMessage.length > 16 ? `${firstUserMessage.slice(0, 16)}...` : firstUserMessage
+}
+
+function startNewConversation() {
+  if (chatMessages.value.length > 0) {
+    conversationHistory.value.unshift({
+      id: Date.now(),
+      title: getConversationTitle(chatMessages.value),
+      time: formatTime(new Date()),
+      messages: cloneMessages(chatMessages.value),
+    })
+    conversationHistory.value = conversationHistory.value.slice(0, 12)
+  }
+  clearChat()
+}
+
+function restoreConversation(item: ConversationItem) {
+  chatMessages.value = cloneMessages(item.messages)
+  scrollToBottom()
+}
+
+onMounted(() => {
+  fetchContextData()
+  sendInitialQuestionFromRoute()
+})
+</script>
+
+<template>
+  <div class="ai-assistant-page">
+    <div class="assistant-shell">
+      <aside class="prompt-panel">
+        <div class="panel-heading">
+          <span>快速提问</span>
+          <button class="new-chat-btn" type="button" aria-label="新增对话" @click="startNewConversation">+</button>
+        </div>
+        <button
+          v-for="q in quickQuestions"
+          :key="q.label"
+          class="quick-card"
+          type="button"
+          :disabled="isTyping"
+          @click="handleQuickQuestion(q.prompt, q.contextKey)"
+        >
+          <div class="quick-icon" :style="{ background: q.color + '15', color: q.color }">
+            <el-icon><component :is="q.icon" /></el-icon>
+          </div>
+          <div class="quick-copy">
+            <span>{{ q.label }}</span>
+          </div>
+        </button>
+
+        <div class="history-section">
+          <div class="history-title">历史对话</div>
+          <button
+            v-for="item in conversationHistory"
+            :key="item.id"
+            class="history-item"
+            type="button"
+            @click="restoreConversation(item)"
+          >
+            <span>{{ item.title }}</span>
+            <small>{{ item.time }}</small>
+          </button>
+          <div v-if="conversationHistory.length === 0" class="history-empty">暂无历史对话</div>
+        </div>
+      </aside>
+
+      <div class="chat-workspace">
+        <div class="chat-container" ref="chatContainerRef">
+          <div v-if="chatMessages.length === 0" class="empty-brand">
+            <span class="empty-brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M7 7.5c1.4-2.1 3.8-1.7 5 .1 1.2-1.8 3.6-2.2 5-.1 1.6 2.3-.1 5.2-5 8.5-4.9-3.3-6.6-6.2-5-8.5Z" />
+              </svg>
+            </span>
+            <div class="empty-title">文枢AI学习助理</div>
+          </div>
+
+          <div v-else class="messages-wrapper">
+            <div
+              v-for="msg in chatMessages"
+              :key="msg.id"
+              class="message-row"
+              :class="msg.role"
+            >
+              <div v-if="msg.role === 'assistant'" class="msg-avatar assistant-avatar">
+                <el-icon><MagicStick /></el-icon>
+              </div>
+              <div class="msg-bubble" :class="msg.role">
+                <div v-if="msg.content" class="msg-content" v-html="formatMessage(msg.content)"></div>
+                <span v-if="msg.typing && msg.content" class="stream-cursor" aria-hidden="true"></span>
+                <div v-else-if="msg.typing" class="typing-indicator" aria-label="AI 正在思考">
+                  <span></span><span></span><span></span>
+                </div>
+                <span class="msg-time">{{ msg.time }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="input-area">
+          <div class="input-wrapper">
+            <el-input
+              v-model="chatInput"
+              type="textarea"
+              :rows="1"
+              autosize
+              placeholder="输入课程问题、作业要求或复习目标..."
+              @keydown="handleKeydown"
+            />
+            <el-button
+              type="primary"
+              :icon="Promotion"
+              :loading="isTyping"
+              :disabled="!chatInput.trim() || isTyping"
+              @click="handleSend()"
+            />
+          </div>
+          <p class="input-hint">Enter 发送，Shift + Enter 换行</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script lang="ts">
+function formatMessage(content: string): string {
+  return content
+    .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/```(\w*)\n([\s\S]*?)```/g, '<pre><code>$2</code></pre>')
+    .replace(/\n/g, '<br>')
+    .replace(/(\d+)\.\s/g, '<br>$1. ')
+}
+</script>
+
+<style scoped>
+.ai-assistant-page {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 56px);
+  min-height: 640px;
+  background: #f7f8fb;
+  color: #1d2129;
+}
+
+.assistant-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 18px;
+  padding: 18px 24px 20px;
+  overflow: hidden;
+}
+
+.prompt-panel {
+  width: 248px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid #e5e7eb;
+  border-radius: 14px;
+  background: #ffffff;
+  overflow-y: auto;
+}
+
+.panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.panel-heading span {
+  color: #1f2937;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.new-chat-btn {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #dbe3ef;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #4c6fff;
+  cursor: pointer;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1;
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.new-chat-btn:hover {
+  border-color: #4c6fff;
+  background: #f1f5ff;
+}
+
+.new-chat-btn:focus-visible {
+  outline: 3px solid rgba(76, 111, 255, 0.18);
+  outline-offset: 2px;
+}
+
+.quick-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+}
+
+.quick-card:hover:not(:disabled) {
+  border-color: #e9d5ff;
+  background: #faf7ff;
+}
+
+.quick-card:focus-visible {
+  outline: 3px solid rgba(124, 58, 237, 0.2);
+  outline-offset: 2px;
+}
+
+.quick-card:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+.quick-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 17px;
+}
+
+.quick-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.quick-copy span {
+  color: #1f2937;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.history-section {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid #eef2f7;
+}
+
+.history-title {
+  margin-bottom: 8px;
+  color: #6b7280;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.history-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: #334155;
+  text-align: left;
+  cursor: pointer;
+}
+
+.history-item:hover {
+  border-color: #e5e7eb;
+  background: #f8fafc;
+}
+
+.history-item span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.history-item small {
+  flex-shrink: 0;
+  color: #9ca3af;
+  font-size: 11px;
+}
+
+.history-empty {
+  padding: 8px 9px;
+  color: #9ca3af;
+  font-size: 12px;
+}
+
+.chat-workspace {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #e5e7eb;
+  border-radius: 14px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.chat-container {
+  flex: 1;
+  overflow-y: auto;
+  padding: 24px;
+  background:
+    linear-gradient(#ffffff 0 0) padding-box,
+    linear-gradient(180deg, #ffffff, #f8fafc) border-box;
+}
+
+.empty-brand {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  color: #111827;
+  transform: translateY(-24px);
+}
+
+.empty-brand-mark {
+  width: 64px;
+  height: 64px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 16px;
+  background: var(--primary-color, #4c6fff);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.42);
+}
+
+.empty-brand-mark svg {
+  width: 42px;
+  height: 42px;
+  fill: #ffffff;
+}
+
+.empty-title {
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+.messages-wrapper {
+  max-width: 880px;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  margin: 0 auto;
+}
+
+.message-row {
+  display: flex;
+  gap: 12px;
+  max-width: min(760px, 86%);
+}
+
+.message-row.user {
+  align-self: flex-end;
+  flex-direction: row-reverse;
+}
+
+.message-row.assistant {
+  align-self: flex-start;
+}
+
+.msg-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.assistant-avatar {
+  background: #ede9fe;
+  color: #6d28d9;
+  font-size: 18px;
+}
+
+.msg-bubble {
+  min-width: 0;
+  padding: 13px 16px;
+  border-radius: 14px;
+  line-height: 1.7;
+  font-size: 14px;
+}
+
+.msg-bubble.assistant {
+  background: #ffffff;
+  color: #1d2129;
+  border: 1px solid #e5e7eb;
+  border-top-left-radius: 5px;
+}
+
+.msg-bubble.user {
+  background: #2563eb;
+  color: white;
+  border-top-right-radius: 5px;
+}
+
+.msg-content {
+  word-break: break-word;
+}
+
+.stream-cursor {
+  display: inline-block;
+  width: 7px;
+  height: 16px;
+  margin-left: 2px;
+  border-radius: 999px;
+  background: #8b5cf6;
+  vertical-align: -2px;
+  animation: cursor-blink 0.9s infinite;
+}
+
+.msg-content :deep(strong) {
+  font-weight: 650;
+}
+
+.msg-content :deep(code) {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #f1f5f9;
+  color: #0f172a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+}
+
+.msg-bubble.user .msg-content :deep(code) {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+.msg-content :deep(pre) {
+  max-width: 100%;
+  margin: 10px 0;
+  padding: 14px;
+  overflow-x: auto;
+  border-radius: 10px;
+  background: #0f172a;
+  color: #e2e8f0;
+}
+
+.msg-content :deep(pre code) {
+  padding: 0;
+  background: none;
+  color: inherit;
+}
+
+.msg-time {
+  display: block;
+  margin-top: 7px;
+  color: #9ca3af;
+  font-size: 11px;
+}
+
+.msg-bubble.user .msg-time {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.typing-indicator {
+  display: flex;
+  gap: 6px;
+  min-width: 46px;
+  padding: 6px 0;
+}
+
+.typing-indicator span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #a78bfa;
+  animation: typing 1.2s infinite both;
+}
+
+.typing-indicator span:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.typing-indicator span:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+@keyframes typing {
+  0%, 80%, 100% {
+    transform: scale(0.62);
+    opacity: 0.45;
+  }
+  40% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes cursor-blink {
+  0%, 45% {
+    opacity: 1;
+  }
+  46%, 100% {
+    opacity: 0;
+  }
+}
+
+.input-area {
+  flex-shrink: 0;
+  padding: 14px 18px 12px;
+  border-top: 1px solid #e5e7eb;
+  background: #ffffff;
+}
+
+.input-wrapper {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  max-width: 880px;
+  margin: 0 auto;
+}
+
+.input-wrapper .el-textarea {
+  flex: 1;
+}
+
+.input-wrapper .el-textarea :deep(.el-textarea__inner) {
+  min-height: 44px !important;
+  max-height: 132px;
+  padding: 11px 14px;
+  resize: none;
+  border-radius: 12px;
+  border-color: #d1d5db;
+  color: #111827;
+  line-height: 1.55;
+  box-shadow: none;
+}
+
+.input-wrapper .el-textarea :deep(.el-textarea__inner:focus) {
+  border-color: #7c3aed;
+  box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.12);
+}
+
+.input-wrapper .el-button {
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  background: #7c3aed;
+  border-color: #7c3aed;
+}
+
+.input-wrapper .el-button:not(.is-disabled):hover {
+  background: #6d28d9;
+  border-color: #6d28d9;
+}
+
+.input-wrapper .el-button.is-disabled {
+  background: #ddd6fe;
+  border-color: #ddd6fe;
+  color: #8b5cf6;
+}
+
+.input-hint {
+  max-width: 880px;
+  margin: 7px auto 0;
+  font-size: 12px;
+  color: #9ca3af;
+  text-align: right;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .quick-card,
+  .typing-indicator span,
+  .stream-cursor {
+    transition: none;
+    animation: none;
+  }
+}
+
+@media (max-width: 980px) {
+  .assistant-shell {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .prompt-panel {
+    width: auto;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow: visible;
+  }
+
+  .panel-heading {
+    grid-column: 1 / -1;
+  }
+
+  .chat-workspace {
+    min-height: 520px;
+  }
+}
+
+@media (max-width: 640px) {
+  .ai-assistant-page {
+    min-height: calc(100vh - 56px);
+  }
+
+  .assistant-shell {
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .prompt-panel {
+    grid-template-columns: 1fr;
+    padding: 12px;
+  }
+
+  .chat-container {
+    padding: 16px 12px;
+  }
+
+  .message-row {
+    max-width: 94%;
+    gap: 8px;
+  }
+
+  .msg-avatar {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+  }
+
+  .msg-bubble {
+    padding: 11px 13px;
+  }
+
+  .input-area {
+    padding: 12px;
+  }
+
+  .input-hint {
+    text-align: left;
+  }
+}
+</style>

@@ -1,0 +1,22 @@
+*.log
+*.err.log
+*.tar
+backend/*.log
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.p12
+*.jks
+*.keystore
+*.pem
+/backend/src/main/resources/application.properties
+/backend/docker-compose.yml
+
+# Local data, personal reports and training materials
+/backend/insert_students.sql
+/backend/test_upload.txt
+/report_work/
+/详细设计说明书补充版.docx
+/docs/从蓝图到实战：软件系统开发实训智慧课程项目课程导引.pdf
