@@ -16,6 +16,12 @@ import com.smartcourse.backend.repository.TeacherProfileRepository;
 import com.smartcourse.backend.repository.UserRepository;
 import com.smartcourse.backend.service.FoundationDataService;
 import com.smartcourse.backend.service.VerificationCodeService;
+import com.smartcourse.backend.service.SessionTokens;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.ResponseCookie;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,14 +46,40 @@ public class AuthController {
     private final PasswordEncoder passwordEncoder;
     private final VerificationCodeService verificationCodeService;
 
+    private final SessionTokens tokens;
+
+    private String loginTicket(User user) {
+        String token = tokens.issue(user.getId());
+        mediaCookie(token);
+        return token;
+    }
+
+    private void mediaCookie(String ticket) {
+        if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs
+                && attrs.getResponse() != null) {
+            attrs.getResponse().addHeader("Set-Cookie", ResponseCookie.from("SC_MEDIA", ticket)
+                    .path("/").httpOnly(true).secure(attrs.getRequest().isSecure()).sameSite("Lax")
+                    .maxAge(ticket.isEmpty() ? 0 : -1).build().toString());
+        }
+    }
+
+    @PostMapping("/logout")
+    public ApiResponse<Void> logout(HttpServletRequest request) {
+        tokens.revoke((String) request.getAttribute(SessionTokens.class.getName()));
+        mediaCookie("");
+        return ApiResponse.success();
+    }
+
     public AuthController(
             UserRepository userRepository,
             StudentProfileRepository studentProfileRepository,
             TeacherProfileRepository teacherProfileRepository,
             FoundationDataService foundationDataService,
             PasswordEncoder passwordEncoder,
-            VerificationCodeService verificationCodeService
+            VerificationCodeService verificationCodeService,
+            SessionTokens tokens
     ) {
+        this.tokens = tokens;
         this.userRepository = userRepository;
         this.studentProfileRepository = studentProfileRepository;
         this.teacherProfileRepository = teacherProfileRepository;
@@ -65,29 +97,37 @@ public class AuthController {
         return ApiResponse.success();
     }
 
+    @Transactional
     @PostMapping("/register")
     public ApiResponse<Map<String, Object>> register(@RequestBody RegisterRequest request) {
         validateRegisterRequest(request);
         String username = registerUsername(request).trim();
         User saved;
         java.util.Optional<User> existingUser = userRepository.findByUsernameAndDeletedFalse(username);
+        Long profileOwner = "TEACHER".equals(request.userType())
+                ? teacherProfileRepository.findByTeacherNoAndDeletedFalse(username).map(TeacherProfile::getUserId).orElse(null)
+                : studentProfileRepository.findByStudentNoAndDeletedFalse(username).map(StudentProfile::getUserId).orElse(null);
+        if (profileOwner != null && !profileOwner.equals(existingUser.map(User::getId).orElse(null))) {
+            throw new BusinessException(409, "该学号或工号已绑定其他账号");
+        }
         if (existingUser.isPresent()) {
             User existing = existingUser.get();
-            if (!"INVITED".equals(existing.getStatus())) {
+            if (!"INVITED".equals(existing.getStatus()) || !request.userType().equals(existing.getUserType())) {
                 throw new BusinessException(409, "账号已注册");
             }
+            verificationCodeService.verifyAndConsume(request.email(), "REGISTER", request.code());
             saved = activateUser(existing, request);
         } else {
             User user = new User();
             user.setUsername(username);
             user.setAvatarUrl("");
+            verificationCodeService.verifyAndConsume(request.email(), "REGISTER", request.code());
             saved = activateUser(user, request);
         }
 
-        verificationCodeService.verifyAndConsume(request.email(), "REGISTER", request.code());
         bindFoundationProfile(saved, request);
         return ApiResponse.success(Map.of(
-                "token", "user-" + saved.getId(),
+                "token", loginTicket(saved),
                 "user", publicUser(saved)
         ));
     }
@@ -113,7 +153,7 @@ public class AuthController {
         userRepository.save(user);
 
         return ApiResponse.success(Map.of(
-                "token", "user-" + user.getId(),
+                "token", loginTicket(user),
                 "user", publicUser(user)
         ));
     }
@@ -139,7 +179,7 @@ public class AuthController {
             throw new BusinessException(400, "旧密码和新密码不能为空");
         }
         if (!passwordEncoder.matches(request.oldPassword(), user.getPasswordHash())) {
-            throw new BusinessException(401, "旧密码错误");
+            throw new BusinessException(400, "旧密码错误");
         }
         if (request.oldPassword().equals(request.newPassword())) {
             throw new BusinessException(400, "新密码不能与旧密码相同");
@@ -150,6 +190,7 @@ public class AuthController {
 
         user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
         userRepository.save(user);
+        tokens.revokeAll(user.getId());
         return ApiResponse.success();
     }
 
@@ -179,6 +220,7 @@ public class AuthController {
 
         user.setPasswordHash(passwordEncoder.encode(request.password()));
         userRepository.save(user);
+        tokens.revokeAll(user.getId());
         return ApiResponse.success();
     }
 
@@ -206,7 +248,12 @@ public class AuthController {
             user.setEmail(nextEmail);
         }
         if (request.avatarUrl() != null) {
-            user.setAvatarUrl(request.avatarUrl());
+            String avatar = request.avatarUrl();
+            if (!avatar.equals(user.getAvatarUrl()) && avatar.startsWith("/uploads/")
+                    && !avatar.startsWith("/uploads/users/" + userId + "/")) {
+                throw new BusinessException(403, "请使用本人上传的头像");
+            }
+            user.setAvatarUrl(avatar);
         }
         userRepository.save(user);
 

@@ -1,15 +1,19 @@
 package com.smartcourse.backend.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.smartcourse.backend.common.BusinessException;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.ProxySelector;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
@@ -116,6 +120,56 @@ class DifyGatewayServiceTest {
             assertThat(authorizationHeader.get()).isEqualTo("Bearer app-workflow-key");
             assertThat(requestBody.get()).contains("\"course_context\":\"课程主题：数据结构\"");
             assertThat(requestBody.get()).contains("\"response_mode\":\"blocking\"");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void failedWorkflowDisconnectReportsNetworkErrorWithoutRetryOrRawDetails() throws Exception {
+        BusinessException error = workflowFailure("""
+                {"data":{"status":"failed","error":"HTTP node private-detail: Server disconnected without sending a response."}}
+                """);
+        assertThat(error.getCode()).isEqualTo(503);
+        assertThat(error.getMessage()).isEqualTo(AiErrors.network().getMessage());
+    }
+
+    @Test
+    void failedWorkflowValidationStillReportsFormatErrorWithoutRawDetails() throws Exception {
+        BusinessException error = workflowFailure("""
+                {"data":{"status":"failed","error":"AssertionError: private-detail"}}
+                """);
+        assertThat(error.getCode()).isEqualTo(502);
+        assertThat(error.getMessage()).isEqualTo(AiErrors.invalid().getMessage());
+    }
+
+    @Test
+    void missingWorkflowResultStillReportsFormatError() throws Exception {
+        BusinessException error = workflowFailure("""
+                {"data":{"status":"succeeded","outputs":{}}}
+                """);
+        assertThat(error.getCode()).isEqualTo(502);
+        assertThat(error.getMessage()).isEqualTo(AiErrors.invalid().getMessage());
+    }
+
+    private static BusinessException workflowFailure(String response) throws IOException {
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/workflows/run", exchange -> {
+            requests.incrementAndGet();
+            readRequestBody(exchange);
+            writeJson(exchange, response);
+        });
+        server.start();
+        try {
+            DifyGatewayService service = new DifyGatewayService(
+                    HttpClient.newBuilder().proxy(ProxySelector.of(null)).build());
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+            BusinessException error = assertThrows(BusinessException.class,
+                    () -> service.runWorkflow(baseUrl, "app-workflow-key", Map.of()));
+            assertThat(requests.get()).isEqualTo(1);
+            assertThat(error.getMessage()).doesNotContain("private-detail", "Server disconnected");
+            return error;
         } finally {
             server.stop(0);
         }

@@ -30,7 +30,7 @@ describe('auth api wrappers', () => {
       school: 'NEU',
       studentNo: 's001',
       email: 'alice@example.com',
-      code: '123456',
+      code: '482910',
       password: 'pw',
       confirmPassword: 'pw',
     }
@@ -45,13 +45,13 @@ describe('auth api wrappers', () => {
 
     authApi.resetPassword({
       email: 'alice@example.com',
-      code: '123456',
+      code: '482910',
       password: 'new',
       confirmPassword: 'new',
     })
     expect(requestMock.post).toHaveBeenCalledWith('/api/auth/reset-password', {
       email: 'alice@example.com',
-      code: '123456',
+      code: '482910',
       password: 'new',
       confirmPassword: 'new',
     })
@@ -149,7 +149,7 @@ describe('resource api wrappers', () => {
       playEndSecond: 60,
       watchedSeconds: 60,
       actionType: 'PLAY',
-    })
+    }, { skipGlobalErrorMessage: true })
 
     const updatePayload = { resourceTitle: 'Updated', downloadEnabled: false }
     resourceApi.updateResource(99, updatePayload)

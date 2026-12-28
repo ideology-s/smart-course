@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { studentScope } from '../../stores/studentClass'
 import { computed, onMounted, ref } from 'vue'
 import {
   Clock,
@@ -8,19 +9,20 @@ import {
   Search,
   Select,
   Timer,
-  UploadFilled,
   Warning,
+  UploadFilled,
   ArrowRight
 } from '@element-plus/icons-vue'
 import { getStudentTasks, type StudentTaskSummary } from '../../api/student'
 
-type TaskStatus = 'pending' | 'progress' | 'submitted' | 'done' | 'overdue'
+type TaskStatus = 'upcoming' | 'pending' | 'progress' | 'submitted' | 'done' | 'overdue'
 type TaskType = 'homework' | 'quiz' | 'reading' | 'video' | 'checkin' | 'upload'
 
 interface DisplayTask {
   id: number
   title: string
   course: string
+  examSummary: string
   chapter: string
   type: TaskType
   status: TaskStatus
@@ -38,6 +40,7 @@ const searchText = ref('')
 
 const filters = [
   { label: '全部任务', value: 'all' },
+  { label: '未开始', value: 'upcoming' },
   { label: '待完成', value: 'pending' },
   { label: '进行中', value: 'progress' },
   { label: '已提交', value: 'submitted' },
@@ -45,7 +48,9 @@ const filters = [
   { label: '已逾期', value: 'overdue' },
 ] as const
 
+const examActions = {pending:'开始考试', progress:'继续考试', submitted:'已提交', done:'查看成绩', upcoming:'未开始', overdue:'已截止'}
 const statusMeta = {
+  upcoming: { label:'未开始',className:'primary',action:'未开始' },
   pending: { label: '待完成', className: 'warning', action: '去完成' },
   progress: { label: '进行中', className: 'primary', action: '继续学习' },
   submitted: { label: '已提交', className: 'primary', action: '查看提交' },
@@ -55,7 +60,7 @@ const statusMeta = {
 
 const typeMeta: Record<string, { label: string; icon: any; colorClass: string }> = {
   homework: { label: '作业', icon: EditPen, colorClass: 'bg-orange' },
-  quiz: { label: '测验', icon: DocumentChecked, colorClass: 'bg-blue' },
+  quiz: { label: '考试', icon: DocumentChecked, colorClass: 'bg-blue' },
   reading: { label: '阅读', icon: Files, colorClass: 'bg-purple' },
   video: { label: '视频', icon: Timer, colorClass: 'bg-cyan' },
   checkin: { label: '签到', icon: Select, colorClass: 'bg-green' },
@@ -114,6 +119,10 @@ function mapTask(apiTask: StudentTaskSummary): DisplayTask {
     status = 'done'
   } else if (apiTask.studentStatus === 'SUBMITTED') {
     status = 'submitted'
+  } else if (type === 'quiz') {
+    if (apiTask.studentStatus === 'UPCOMING') status = 'upcoming'
+    if (apiTask.studentStatus === 'IN_PROGRESS') status = 'progress'
+    if (apiTask.studentStatus === 'OVERDUE') status = 'overdue'
   } else if (apiTask.studentStatus === 'OVERDUE' || (deadline && deadline < now)) {
     status = 'overdue'
   } else if (!start || start <= now) {
@@ -127,10 +136,11 @@ function mapTask(apiTask: StudentTaskSummary): DisplayTask {
     id: apiTask.id,
     title: apiTask.taskTitle,
     course: courseName,
+    examSummary: type === 'quiz' ? [ apiTask.durationMinutes && apiTask.durationMinutes + ' 分钟', apiTask.questionCount && apiTask.questionCount + ' 题', apiTask.totalScore != null && apiTask.totalScore + ' 分'].filter(Boolean).join(' · ') : '',
     chapter: resolveChapterTitle(apiTask),
     type: type as TaskType,
     status,
-    deadline: formatDeadline(apiTask.deadlineAt),
+    deadline: type === 'quiz' ? [apiTask.startAt && '开始 ' + apiTask.startAt.replace('T',' ').slice(0,16), apiTask.deadlineAt && '截止 ' + apiTask.deadlineAt.replace('T',' ').slice(0,16)].filter(Boolean).join('　') : formatDeadline(apiTask.deadlineAt),
     description: cleanTaskDescription(apiTask.description),
     score: apiTask.studentStatus === 'GRADED' && apiTask.score !== undefined && apiTask.score !== null ? Number(apiTask.score) : undefined,
     totalScore: apiTask.totalScore === undefined || apiTask.totalScore === null ? undefined : Number(apiTask.totalScore),
@@ -141,8 +151,15 @@ function mapTask(apiTask: StudentTaskSummary): DisplayTask {
 async function fetchTasks() {
   loading.value = true
   try {
-    const res = await getStudentTasks()
-    tasks.value = (res.data || []).map(mapTask)
+    const res = await getStudentTasks(studentScope.classId)
+    const rank = (task:DisplayTask) => {
+      if (task.type !== 'quiz') return 2
+      if (task.status === 'progress') return 0
+      if (task.status === 'pending' || task.status === 'upcoming') return 1
+      return 3
+    }
+    tasks.value = (res.data || []).map(mapTask).sort((a,b) =>
+      rank(a)-rank(b) || (a.type === 'quiz' && b.type === 'quiz' ? b.id-a.id : 0))
   } catch {
     // error handled by interceptor
   } finally {
@@ -158,6 +175,7 @@ const filteredTasks = computed(() => {
       keyword === '' ||
       task.title.includes(keyword) ||
       task.course.includes(keyword) ||
+      task.examSummary.includes(keyword) ||
       task.chapter.includes(keyword)
 
     return matchesStatus && matchesSearch
@@ -172,6 +190,7 @@ const taskStats = computed(() => ({
 }))
 
 function taskRoute(task: DisplayTask) {
+  if(task.status==='done' && task.score!=null) return '/student/grades?taskId='+task.id
   return task.type === 'quiz' ? `/student/tasks/${task.id}/quiz` : `/student/tasks/${task.id}`
 }
 
@@ -181,11 +200,7 @@ onMounted(fetchTasks)
 <template>
   <section class="wenshu-task-container">
     <header class="task-dashboard">
-      <div class="dashboard-intro">
-        <h1 class="page-title">今日学习目标</h1>
-        <p class="page-desc">AI 已为您按截止时间和优先级整理了学习任务，高效完成每一天。</p>
-      </div>
-
+      <h1 class="page-title">任务中心</h1>
       <div class="stats-grid">
         <div class="stat-card">
           <div class="stat-icon warning-light"><el-icon><Timer /></el-icon></div>
@@ -226,19 +241,21 @@ onMounted(fetchTasks)
           type="button"
           class="segment-btn"
           :class="{ 'is-active': activeFilter === filter.value }"
+          :aria-pressed="activeFilter === filter.value"
           @click="activeFilter = filter.value"
         >
           {{ filter.label }}
         </button>
       </div>
 
-      <el-input v-model="searchText" class="capsule-search" placeholder="搜索任务、课程或章节" clearable>
+      <el-input v-model="searchText" class="capsule-search" placeholder="搜索任务或章节" clearable>
         <template #prefix>
           <el-icon><Search /></el-icon>
         </template>
       </el-input>
     </div>
 
+    <p v-if="filteredTasks.some(t => t.type === 'quiz' && ['upcoming', 'pending', 'progress'].includes(t.status))" class="exam-notice">考试按北京时间，开始后持续计时。</p>
     <div class="task-list-wrapper">
       <div v-if="loading" class="skeleton-list">
         <article v-for="item in 4" :key="item" class="task-skeleton-card">
@@ -257,7 +274,6 @@ onMounted(fetchTasks)
         v-if="!loading && filteredTasks.length > 0"
         :key="task.id" 
         class="clean-task-card" 
-        :class="['status-' + task.status]"
       >
         <div class="task-icon-box" :class="typeMeta[task.type].colorClass">
           <el-icon :size="24"><component :is="typeMeta[task.type].icon" /></el-icon>
@@ -272,43 +288,37 @@ onMounted(fetchTasks)
           </div>
           
           <div class="task-meta-row">
-            <span class="type-tag">{{ typeMeta[task.type].label }}</span>
-            <span class="course-text">{{ task.course }}</span>
-            <span v-if="task.chapter" class="divider">/</span>
-            <span v-if="task.chapter" class="chapter-text">{{ task.chapter }}</span>
+            <span>{{ typeMeta[task.type].label }}</span>
+            <span v-if="task.examSummary">{{ task.examSummary }}</span>
+            <span v-if="task.chapter && task.chapter !== task.title">{{ task.chapter }}</span>
+            <span v-if="task.deadline && task.deadline !== '无截止时间'" class="task-deadline" :class="{ 'is-overdue': task.status === 'overdue' }">
+              <el-icon><Clock /></el-icon>{{ task.deadline }}
+            </span>
+            <strong v-if="task.score !== undefined">{{ task.score }} / {{ task.totalScore || 0 }} 分</strong>
+            <span v-else-if="task.status === 'submitted'">待发布成绩</span>
           </div>
-
-          <p v-if="task.description" class="task-desc">{{ task.description }}</p>
-
-          <div v-if="task.score !== undefined" class="task-score-line">
-            <strong>{{ task.score }}</strong><span>/ {{ task.totalScore || 0 }} 分</span>
-          </div>
-          <div v-else-if="task.status === 'submitted'" class="task-score-line is-waiting">
-            <span>等待老师发布成绩</span>
-          </div>
-
-          <div class="task-deadline" :class="{ 'is-overdue': task.status === 'overdue' }">
-            <el-icon><Clock /></el-icon>
-            <span>{{ task.deadline }}</span>
-          </div>
+          <details v-if="task.description && task.description !== task.title" class="task-desc">
+            <summary>任务说明</summary>
+            {{ task.description }}
+          </details>
         </div>
 
         <div class="task-action-area">
           <RouterLink
             class="action-btn"
-            :class="statusMeta[task.status].className"
+            :class="[statusMeta[task.status].className, { 'in-progress': task.status === 'progress' }]"
             :to="taskRoute(task)"
           >
-            {{ statusMeta[task.status].action }}
+            {{ task.type === 'quiz' ? examActions[task.status] : statusMeta[task.status].action }}
             <el-icon class="btn-icon"><ArrowRight /></el-icon>
           </RouterLink>
         </div>
       </article>
 
       <div v-if="!loading && filteredTasks.length === 0" class="empty-state">
-        <img src="https://api.dicebear.com/7.x/shapes/svg?seed=empty&backgroundColor=f4f6f9" alt="Empty" class="empty-img"/>
+        <el-empty :image-size="70" description=" " aria-hidden="true" />
         <h3 class="empty-title">没有匹配的任务</h3>
-        <p class="empty-desc">当前分类下暂无任务，换个关键词或状态试试吧。</p>
+
       </div>
     </div>
   </section>
@@ -317,17 +327,17 @@ onMounted(fetchTasks)
 <style scoped>
 /* =========== 核心设计系统变量 =========== */
 .wenshu-task-container {
-  --primary-color: #1A62FF;
-  --primary-hover: #0D50E6;
-  --success-color: #00C48C;
+  --primary-color: var(--el-color-primary);
+  --primary-hover: var(--el-color-primary-dark-2);
+  --success-color: #078661;
   --warning-color: #FF7D00;
   --danger-color: #F53F3F;
-  --text-main: #1D2129;
-  --text-regular: #4E5969;
-  --text-secondary: #86909C;
-  --border-light: #F2F3F5;
+  --text-main: #1d2129;
+  --text-regular: #4e5969;
+  --text-secondary: #637083;
+  --border-light: #edf0f5;
   --bg-white: #FFFFFF;
-  --card-shadow: 0 4px 16px rgba(0, 0, 0, 0.03);
+  --card-shadow: 0 4px 18px rgb(25 40 74 / 4%);
 
   flex: 1;
   display: flex;
@@ -336,91 +346,50 @@ onMounted(fetchTasks)
   height: 100%;
 }
 
-/* =========== 1. 顶部数据仪表盘 =========== */
+/* 任务概览 */
 .task-dashboard {
-  background: var(--bg-white);
-  border-radius: 20px;
-  padding: 24px 32px;
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  box-shadow: var(--card-shadow);
-  gap: 24px;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  flex-shrink: 0;
+  background: var(--bg-white);
   border: 1px solid var(--border-light);
+  border-radius: 20px;
+  padding: 18px 24px;
+  box-shadow: var(--card-shadow);
 }
-
-.dashboard-intro {
-  flex: 1;
-}
-
 .page-title {
-  margin: 0 0 8px 0;
-  color: var(--text-main);
+  margin: 0 auto 0 0;
   font-size: 22px;
-  font-weight: 700;
+  font-weight: 600;
+  color: var(--text-main);
 }
-
-.page-desc {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: 14px;
-}
-
-.stats-grid {
-  display: flex;
-  gap: 16px;
-}
-
+.stats-grid { display: flex; flex-wrap: wrap; gap: 12px; }
 .stat-card {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 16px 20px;
-  background: #F7F8FA;
-  border-radius: 16px;
-  min-width: 140px;
-  border: 1px solid transparent;
-  transition: all 0.2s;
+  min-width: 126px;
+  padding: 10px 16px;
+  background: #f7f8fa;
+  border-radius: 14px;
 }
-
-.stat-card:hover {
-  background: var(--bg-white);
-  border-color: #E5E6EB;
-  box-shadow: 0 4px 12px rgba(0,0,0,0.03);
-}
-
 .stat-icon {
-  width: 40px;
-  height: 40px;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
   border-radius: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   font-size: 20px;
 }
-
-.warning-light { background: #FFF7E8; color: var(--warning-color); }
-.primary-light { background: #F0F4FF; color: var(--primary-color); }
-.success-light { background: #E6FFF7; color: var(--success-color); }
-.danger-light { background: #FFECE8; color: var(--danger-color); }
-
-.stat-info {
-  display: flex;
-  flex-direction: column;
-}
-
-.stat-val {
-  font-size: 24px;
-  font-weight: 800;
-  color: var(--text-main);
-  line-height: 1;
-  margin-bottom: 4px;
-}
-
-.stat-lbl {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
+.primary-light { background: #edf2ff; color: var(--primary-color); }
+.warning-light { background: #fff3dc; color: #d36d08; }
+.success-light { background: #dcfaef; color: var(--success-color); }
+.danger-light { background: #ffe7e8; color: var(--danger-color); }
+.stat-info { display: flex; flex-direction: column; gap: 3px; }
+.stat-val { color: var(--text-main); font-size: 22px; font-weight: 700; line-height: 1.1; }
+.stat-lbl { color: var(--text-secondary); font-size: 13px; }
 
 /* =========== 2. 工具栏 =========== */
 .task-toolbar {
@@ -432,12 +401,15 @@ onMounted(fetchTasks)
 
 .segmented-control {
   display: flex;
-  background: #F2F3F5;
+  background: #f0f2f6;
+  min-width: 0;
+  overflow-x: auto;
   padding: 4px;
   border-radius: 14px;
 }
 
 .segment-btn {
+  white-space: nowrap;
   border: none;
   background: transparent;
   padding: 8px 20px;
@@ -460,7 +432,7 @@ onMounted(fetchTasks)
 
 .capsule-search { width: 280px; }
 .capsule-search :deep(.el-input__wrapper) {
-  border-radius: 20px;
+  border-radius: 10px;
   background-color: var(--bg-white);
   box-shadow: none;
   border: 1px solid var(--border-light);
@@ -470,15 +442,16 @@ onMounted(fetchTasks)
 }
 .capsule-search :deep(.el-input__wrapper.is-focus) {
   border-color: var(--primary-color);
-  box-shadow: 0 0 0 3px rgba(26, 98, 255, 0.1);
+  box-shadow: 0 0 0 3px rgba(59, 108, 255, 0.1);
 }
 
 /* =========== 3. 任务卡片列表 (极简重构) =========== */
 .task-list-wrapper {
   flex: 1;
+  min-height:0;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   overflow-y: auto;
   padding-right: 6px;
   padding-bottom: 20px;
@@ -488,52 +461,34 @@ onMounted(fetchTasks)
 .task-list-wrapper::-webkit-scrollbar-thumb { background: #E5E6EB; border-radius: 10px; }
 
 .clean-task-card {
+  flex: none;
   display: flex;
-  align-items: center; /* 确保左中右整体垂直居中对齐 */
-  gap: 20px;
+  align-items: center;
+  gap: 16px;
+  padding: 18px 24px;
   background: var(--bg-white);
-  border-radius: 16px;
-  padding: 20px 24px;
   border: 1px solid var(--border-light);
+  border-radius: 16px;
   box-shadow: var(--card-shadow);
-  position: relative;
-  overflow: hidden;
-  transition: transform 0.25s, box-shadow 0.25s;
 }
-
-.clean-task-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.06);
-}
-
-/* 侧边状态指示线 */
-.clean-task-card::before {
-  content: '';
-  position: absolute;
-  left: 0; top: 0; bottom: 0;
-  width: 4px;
-}
-.status-pending::before { background: var(--warning-color); }
-.status-progress::before { background: var(--primary-color); }
-.status-submitted::before { background: var(--primary-color); }
-.status-done::before { background: var(--success-color); }
-.status-overdue::before { background: var(--danger-color); }
 
 /* 左侧图标 */
 .task-icon-box {
-  width: 52px; height: 52px;
+  width: 48px; height: 48px;
   border-radius: 14px;
   display: flex; align-items: center; justify-content: center;
   flex-shrink: 0;
 }
-.bg-orange { background: linear-gradient(135deg, #FFF7E8, #FFE6C2); color: #FF7D00; }
-.bg-blue { background: linear-gradient(135deg, #F0F4FF, #D6E4FF); color: #1A62FF; }
-.bg-purple { background: linear-gradient(135deg, #F6F3FF, #E8E3FF); color: #7B61FF; }
-.bg-cyan { background: linear-gradient(135deg, #E8FFFB, #B5FFFA); color: #00C48C; }
+.bg-orange { background: #FFF7E8; color: #FF7D00; }
+.bg-blue { background: #f0f4ff; color: var(--el-color-primary); }
+.bg-purple { background: #F6F3FF; color: #7B61FF; }
+.bg-cyan { background: #e8f3ff; color: #2265d5; }
 
 /* 中间内容区 */
 .task-content-body {
   flex: 1;
+  min-width: 0;
+  overflow-wrap:anywhere;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -554,79 +509,35 @@ onMounted(fetchTasks)
 }
 
 .status-chip {
-  font-size: 11px;
+  flex-shrink:0;
+  font-size: 13px;
   padding: 2px 8px;
   border-radius: 6px;
   font-weight: 600;
 }
-.status-chip.warning { color: var(--warning-color); background: #FFF7E8; }
-.status-chip.primary { color: var(--primary-color); background: #F0F4FF; }
-.status-chip.success { color: var(--success-color); background: #E6FFF7; }
+.status-chip.warning { color: #8c4c00; background: #FFF7E8; }
+.status-chip.primary { color: var(--primary-color); background: #f0f4ff; }
+.status-chip.success { color: #116855; background: #E6FFF7; }
 .status-chip.danger { color: var(--danger-color); background: #FFECE8; }
 
 .task-meta-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--text-secondary);
-  margin-bottom: 8px;
+  gap: 4px 16px;
+  color: #58667c;
+  font-size: 14px;
+  line-height: 1.6;
 }
+.task-meta-row strong { color: #05665a }
+.task-desc { margin-top: 4px; font-size: 14px; line-height: 1.6; color: var(--text-regular) }
+.task-desc summary { width: fit-content; cursor: pointer; color: #2955d9; white-space: normal }
+.task-desc summary:hover { text-decoration: underline }
 
-.type-tag {
-  background: #F2F3F5;
-  color: var(--text-regular);
-  padding: 2px 6px;
-  border-radius: 4px;
-  font-size: 12px;
-}
+.exam-notice { margin: -6px 0; color: #8c501b; font-size: 13px; }
+.task-deadline { display: inline-flex; align-items: center; gap: 5px }
+.task-deadline.is-overdue { color: #b23434 }
 
-.task-meta-row .divider { color: #E5E6EB; }
-
-.task-score-line {
-  display: inline-flex;
-  width: fit-content;
-  align-items: baseline;
-  gap: 4px;
-  margin-top: 8px;
-  padding: 5px 9px;
-  border-radius: 6px;
-  color: #16867c;
-  background: #e8f8f5;
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.task-score-line strong { font-size: 17px; }
-.task-score-line span { color: #52637a; }
-.task-score-line.is-waiting { background: #eef6ff; color: var(--primary-color); }
-
-.task-desc {
-  margin: 0 0 12px 0;
-  font-size: 13px;
-  color: var(--text-regular);
-  line-height: 1.5;
-}
-
-.task-deadline {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  font-weight: 500;
-  background: #F7F8FA;
-  padding: 6px 10px;
-  border-radius: 6px;
-  width: fit-content;
-}
-
-.task-deadline.is-overdue {
-  color: var(--danger-color);
-  background: #FFECE8;
-}
-
-/* 右侧按钮区 */
 .task-action-area {
   flex-shrink: 0;
   display: flex;
@@ -634,49 +545,31 @@ onMounted(fetchTasks)
 }
 
 .action-btn {
-  border: none;
-  padding: 10px 24px;
-  border-radius: 10px;
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
+  display: inline-flex;
   gap: 6px;
-  text-decoration: none;
-  transition: all 0.25s;
-}
-
-.action-btn .btn-icon {
+  align-items: center;
+  min-height: 40px;
+  padding: 0 18px;
+  color: #2955d9;
   font-size: 14px;
-  transition: transform 0.25s;
+  font-weight: 500;
+  border: 1px solid #cfdaff;
+  border-radius: 10px;
+  text-decoration: none;
 }
-
-.action-btn:hover .btn-icon { transform: translateX(4px); }
-
-/* 主次按钮视觉区分 */
-.action-btn.warning { background: var(--warning-color); color: white; box-shadow: 0 4px 10px rgba(255, 125, 0, 0.2); }
-.action-btn.warning:hover { background: #E67000; }
-
-.action-btn.primary { background: var(--primary-color); color: white; box-shadow: 0 4px 10px rgba(26, 98, 255, 0.2); }
-.action-btn.primary:hover { background: var(--primary-hover); }
-
-/* 已完成弱化为文字按钮 */
-.action-btn.success { background: transparent; color: var(--text-regular); border: 1px solid var(--border-light); }
-.action-btn.success:hover { background: #F2F3F5; color: var(--text-main); }
-
-/* 逾期按钮警示化 */
-.action-btn.danger { background: var(--bg-white); color: var(--danger-color); border: 1px solid var(--danger-color); }
-.action-btn.danger:hover { background: #FFECE8; }
+.action-btn:hover { background: #f0f4ff }
+.action-btn.warning, .action-btn.in-progress { background: var(--primary-color); color: white; border-color: var(--primary-color) }
+.action-btn.warning:hover, .action-btn.in-progress:hover { background: var(--primary-hover) }
+.action-btn.danger { color: #b23434 }
+.action-btn.danger:hover { background: #fff3f3 }
 
 /* =========== 4. 空状态 =========== */
 .empty-state {
   flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
   background: var(--bg-white); border-radius: 16px; min-height: 260px; border: 1px solid var(--border-light);
 }
-.empty-img { width: 100px; height: 100px; margin-bottom: 12px; opacity: 0.8; }
+.el-empty { padding: 0; --el-empty-description-margin-top: 0; }
 .empty-title { margin: 0 0 8px 0; font-size: 16px; color: var(--text-main); }
-.empty-desc { margin: 0; font-size: 13px; color: var(--text-secondary); }
 
 /* =========== 加载骨架 =========== */
 .skeleton-list {
@@ -757,12 +650,17 @@ onMounted(fetchTasks)
 }
 
 /* =========== 响应式 =========== */
-@media (max-width: 1024px) {
-  .task-dashboard { flex-direction: column; align-items: stretch; }
-  .stats-grid { display: grid; grid-template-columns: repeat(2, 1fr); }
+@media (max-width: 1120px), (max-height: 720px) {
+  .task-dashboard { padding: 14px 18px; }
+  .stats-grid { gap: 8px; }
+  .stat-card { min-width: 0; padding: 6px 10px; gap: 8px; }
+  .stat-icon { width: 32px; height: 32px; font-size: 18px; }
+  .stat-val { font-size: 18px; }
 }
 
 @media (max-width: 768px) {
+  .stat-info { flex-direction: row-reverse; align-items: center; gap: 6px; }
+  .stat-icon { display: none; }
   .task-toolbar { flex-direction: column; align-items: stretch; }
   .capsule-search { width: 100%; }
   .segmented-control { overflow-x: auto; }

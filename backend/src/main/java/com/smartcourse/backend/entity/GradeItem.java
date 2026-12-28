@@ -11,7 +11,8 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "grade_item")
+@Table(name = "grade_item", uniqueConstraints = @jakarta.persistence.UniqueConstraint(
+        name = "uk_grade_task_student", columnNames = {"task_id","student_id"}))
 public class GradeItem {
 
     @Id
@@ -44,6 +45,27 @@ public class GradeItem {
 
     @Column(name = "graded_at", nullable = false)
     private LocalDateTime gradedAt;
+
+    @Column(name="outcome",length=16)
+    private String outcome;
+
+    @Column(name="published_at")
+    private LocalDateTime publishedAt;
+
+    @Column(name="corrected_at")
+    private LocalDateTime correctedAt;
+
+    @Column(name="audit_version")
+    private Integer auditVersion;
+
+    public String getOutcome() { return outcome; }
+    public void setOutcome(String value) { outcome=value; }
+    public LocalDateTime getPublishedAt() { return publishedAt; }
+    public void setPublishedAt(LocalDateTime value) { publishedAt=value; }
+    public LocalDateTime getCorrectedAt() { return correctedAt; }
+    public void setCorrectedAt(LocalDateTime value) { correctedAt=value; }
+    public int getAuditVersion() { return auditVersion==null ? 0 : auditVersion; }
+    public void advanceAuditVersion() { auditVersion=getAuditVersion()+1; }
 
     @Transient
     private String taskTitle;

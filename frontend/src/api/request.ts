@@ -1,6 +1,7 @@
 import axios from 'axios'
 import type { AxiosRequestConfig } from 'axios'
 import { ElMessage } from 'element-plus'
+import { expireSession, storedToken } from '../stores/authStorage'
 
 declare module 'axios' {
   export interface AxiosRequestConfig {
@@ -15,7 +16,7 @@ const request = axios.create({
 
 request.interceptors.request.use(
   (config) => {
-    const token = localStorage.getItem('token') || sessionStorage.getItem('token')
+    const token = storedToken()
     if (token) {
       config.headers.Authorization = `Bearer ${token}`
     }
@@ -32,6 +33,9 @@ request.interceptors.response.use(
     const data = response.data
     if (data.code !== 0 && data.code !== 200) {
       const config = response.config as AxiosRequestConfig
+      if (data.code === 401 && config.url !== '/api/auth/login') {
+        expireSession(config.headers?.Authorization)
+      }
       if (!config.skipGlobalErrorMessage) {
         ElMessage.error(data.message || '请求失败')
       }
@@ -41,19 +45,14 @@ request.interceptors.response.use(
   },
   (error) => {
     const config = error.config as AxiosRequestConfig | undefined
-    if (config?.skipGlobalErrorMessage) {
-      return Promise.reject(error)
-    }
-
     const status = error.response?.status
     const message = error.response?.data?.message
 
-    if (status === 401) {
-      localStorage.removeItem('token')
-      localStorage.removeItem('user')
-      sessionStorage.removeItem('token')
-      sessionStorage.removeItem('user')
-      window.location.href = '/login'
+    if (status === 401 && config?.url !== '/api/auth/login') {
+      expireSession(config?.headers?.Authorization)
+      return Promise.reject(error)
+    }
+    if (config?.skipGlobalErrorMessage) {
       return Promise.reject(error)
     }
 

@@ -1,68 +1,34 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, shallowRef } from 'vue'
-import { Editor as WangEditor, Toolbar as WangToolbar } from '@wangeditor/editor-for-vue'
-import type { IDomEditor, IEditorConfig, IToolbarConfig } from '@wangeditor/editor'
+import { computed, inject } from 'vue'
+import QuestionStem from '../shared/QuestionStem.vue'
+import KnowledgeTagInput from './KnowledgeTagInput.vue'
+import { teaching } from '../../stores/teaching'
 
-type QuestionType = 'single' | 'multiple' | 'fill' | 'judge' | 'short'
-type Difficulty = 'easy' | 'medium' | 'hard'
+import type { QuestionType } from './questionData'
+import type { Difficulty } from '../../api/paperRules'
 
 const props = defineProps<{
   type: QuestionType
+  existingChapter?: boolean
 }>()
 
+const chapter = defineModel<number | null | undefined>('chapter')
+const knowledgeNodeIds = defineModel<number[]>('knowledgeNodeIds', { required: true })
 const stem = defineModel<string>('stem', { required: true })
 const difficulty = defineModel<Difficulty>('difficulty', { required: true })
 const score = defineModel<number>('score', { required: true })
 const options = defineModel<string[]>('options', { required: true })
 const answerChoices = defineModel<string[]>('answerChoices', { required: true })
-const fillAnswers = defineModel<string[]>('fillAnswers', { required: true })
+const fillAnswers = defineModel<string[][]>('fillAnswers', { required: true })
 const judgeAnswer = defineModel<string>('judgeAnswer', { required: true })
 const shortAnswer = defineModel<string>('shortAnswer', { required: true })
 const analysis = defineModel<string>('analysis', { required: true })
 
 const showTeacherToast = inject<(message: string) => void>('showTeacherToast')
-const editorRef = shallowRef<IDomEditor>()
+const codingLanguage = defineModel<string>('codingLanguage')
+const testCases = defineModel<string>('testCases')
 const choiceLetters = ['A', 'B', 'C', 'D', 'E', 'F']
 const isChoiceQuestion = computed(() => props.type === 'single' || props.type === 'multiple')
-
-const toolbarConfig: Partial<IToolbarConfig> = {
-  toolbarKeys: [
-    'headerSelect',
-    'bold',
-    'italic',
-    'underline',
-    '|',
-    'bulletedList',
-    'numberedList',
-    'insertLink',
-    'uploadImage',
-    'codeBlock',
-    '|',
-    'undo',
-    'redo',
-  ],
-}
-
-const editorConfig: Partial<IEditorConfig> = {
-  placeholder: '请输入题目内容',
-  MENU_CONF: {
-    uploadImage: {
-      customUpload(file: File, insertFn: (url: string, alt: string, href: string) => void) {
-        const reader = new FileReader()
-        reader.onload = () => insertFn(String(reader.result ?? ''), file.name, '')
-        reader.readAsDataURL(file)
-      },
-    },
-  },
-}
-
-const handleEditorCreated = (editor: IDomEditor) => {
-  editorRef.value = editor
-}
-
-onBeforeUnmount(() => {
-  editorRef.value?.destroy()
-})
 
 const getOptionLetter = (index: number) => choiceLetters[index] ?? String.fromCharCode(65 + index)
 
@@ -94,7 +60,7 @@ const toggleMultipleAnswer = (letter: string) => {
 }
 
 const addFillAnswer = () => {
-  fillAnswers.value.push('')
+  fillAnswers.value.push([''])
 }
 
 const removeFillAnswer = (index: number) => {
@@ -111,24 +77,33 @@ const answerSummary = computed(() => {
 
 <template>
   <div class="shared-question-editor">
+    <div class="question-scope">
+      <el-form-item label="题目所属章节">
+        <el-select v-model="chapter" filterable :clearable="!existingChapter" placeholder="整门课程">
+          <el-option v-for="node in teaching.course?.catalogNodes" :key="node.id" :label="node.title" :value="node.id" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="关联知识点" required>
+        <KnowledgeTagInput v-model="knowledgeNodeIds" :chapter-id="chapter" />
+      </el-form-item>
+    </div>
     <div class="question-meta-grid">
       <el-form-item label="题目难度">
         <el-select v-model="difficulty">
-          <el-option label="简单" value="easy" />
-          <el-option label="中等" value="medium" />
-          <el-option label="困难" value="hard" />
+          <el-option label="简单" value="EASY" />
+          <el-option label="中等" value="MEDIUM" />
+          <el-option label="困难" value="HARD" />
         </el-select>
       </el-form-item>
       <el-form-item label="题目分值">
-        <el-input-number v-model="score" :min="1" :max="100" controls-position="right" />
+        <el-input-number v-model="score" :min=".01" :max="9999.99" :precision="2" controls-position="right" />
       </el-form-item>
     </div>
 
     <el-form-item label="题目内容" required>
-      <div class="question-editor-shell">
-        <WangToolbar :editor="editorRef" :default-config="toolbarConfig" class="question-editor-toolbar" />
-        <WangEditor v-model="stem" :default-config="editorConfig" class="question-editor-content" @on-created="handleEditorCreated" />
-      </div>
+      <el-input v-model="stem" class="code-entry" type="textarea" :autosize="{ minRows: 3, maxRows: 10 }"
+        placeholder="请输入题目内容。可直接粘贴多行 Python，使用 ~~~ 包围独立代码段。" />
+      <details class="stem-preview"><summary>预览题干</summary><QuestionStem :stem="stem" /></details>
     </el-form-item>
 
     <el-form-item v-if="isChoiceQuestion" label="选项与正确答案" required>
@@ -149,19 +124,26 @@ const answerSummary = computed(() => {
         <div class="answer-summary">
           <span>正确答案</span>
           <strong>{{ answerSummary }}</strong>
-          <em>{{ type === 'single' ? '点击字母设置唯一答案' : '点击字母可设置多个答案' }}</em>
+          <em>{{ type === 'single' ? '点击字母选择答案' : '点击字母，可多选' }}</em>
         </div>
       </div>
     </el-form-item>
 
     <el-form-item v-else-if="type === 'fill'" label="参考答案" required>
       <div class="fill-answer-list">
-        <div v-for="(_, index) in fillAnswers" :key="index" class="fill-answer-row">
-          <span>第{{ index + 1 }}空</span>
-          <el-input v-model="fillAnswers[index]" placeholder="输入答案" />
-          <el-button v-if="fillAnswers.length > 1" text type="danger" @click="removeFillAnswer(index)">删除</el-button>
+        <div v-for="(row, index) in fillAnswers" :key="index" class="fill-answer-row">
+          <span>第 {{ index + 1 }} 空</span>
+          <div class="alternatives">
+            <div v-for="(_, j) in row" :key="j">
+              <el-input v-model="row[j]" :placeholder="j ? '等价答案' : '标准答案'" />
+              <el-button v-if="j" link type="danger" @click="row.splice(j, 1)">移除</el-button>
+            </div>
+            <el-button link type="primary" @click="row.push('')">+ 等价答案</el-button>
+          </div>
+          <el-button v-if="fillAnswers.length > 1" text type="danger" @click="removeFillAnswer(index)">删空</el-button>
         </div>
-        <el-button text type="primary" @click="addFillAnswer">+ 添加更多</el-button>
+        <el-button link type="primary" @click="addFillAnswer">+ 添加一空</el-button>
+        <small>共 {{ fillAnswers.length }} 空，按顺序判分，区分大小写和内部空格。</small>
       </div>
     </el-form-item>
 
@@ -176,7 +158,11 @@ const answerSummary = computed(() => {
       <el-input v-model="shortAnswer" type="textarea" :rows="3" placeholder="请输入参考答案或评分要点" />
     </el-form-item>
 
-    <el-form-item label="答案解析">
+    <div v-if="type === 'coding'" class="question-meta-grid">
+      <el-form-item label="编程语言"><el-input v-model="codingLanguage" /></el-form-item>
+      <el-form-item label="测试用例（可选）"><el-input v-model="testCases" type="textarea" placeholder="JSON 格式，提交后由教师评分" /></el-form-item>
+    </div>
+    <el-form-item :label="type === 'short' ? '答案解析或评分要点' : '答案解析'" :required="type === 'short'">
       <el-input v-model="analysis" type="textarea" :rows="3" placeholder="请输入答案解析" />
     </el-form-item>
   </div>
@@ -198,6 +184,8 @@ const answerSummary = computed(() => {
   font-weight: 700;
 }
 
+.question-scope { display: grid; grid-template-columns: 1fr 2fr; gap: 18px; }
+.question-scope > * { min-width: 0; }
 .question-meta-grid {
   display: grid;
   grid-template-columns: minmax(180px, 1fr) minmax(160px, 0.7fr);
@@ -209,46 +197,11 @@ const answerSummary = computed(() => {
   width: 100%;
 }
 
-.question-editor-shell {
-  width: 100%;
-  min-width: 0;
-  overflow: hidden;
-  border: 1px solid #dce4f0;
-  border-radius: 7px;
-  background: #ffffff;
-  --w-e-textarea-bg-color: #ffffff;
-  --w-e-textarea-color: #14213d;
-  --w-e-toolbar-bg-color: #fbfcff;
-  --w-e-toolbar-color: #42526e;
-  --w-e-toolbar-border-color: #dce4f0;
-}
-
-.question-editor-toolbar {
-  position: relative;
-  z-index: 2;
-  width: 100%;
-  min-width: 0;
-  border-bottom: 1px solid #dce4f0;
-}
-
-.question-editor-toolbar :deep(.w-e-bar) {
-  display: flex !important;
-  flex-wrap: wrap;
-  width: 100%;
-  min-width: 0;
-  overflow: visible;
-}
-
-.question-editor-toolbar :deep(.w-e-bar-item) {
-  flex: 0 0 auto;
-}
-
-.question-editor-content {
-  width: 100%;
-  height: 190px;
-  overflow-y: auto;
-}
-
+.code-entry :deep(textarea) { font: 14px/1.65 Consolas, monospace; tab-size: 4; }
+.stem-preview { width: 100%; min-width: 0; }
+.stem-preview summary { cursor: pointer; font-size: 13px; color: #087a6b; }
+.alternatives { display: grid; gap: 6px; justify-items: start; }
+.alternatives > div { width: 100%; display: flex; gap: 8px; }
 .choice-editor-list,
 .fill-answer-list {
   display: flex;
@@ -286,8 +239,8 @@ const answerSummary = computed(() => {
 }
 
 .choice-letter.active {
-  border-color: #4f7cff;
-  background: #4f7cff;
+  border-color: var(--el-color-primary);
+  background: var(--el-color-primary);
   color: #ffffff;
 }
 
@@ -301,10 +254,10 @@ const answerSummary = computed(() => {
 }
 
 .answer-summary span { color: #64748b; font-weight: 700; }
-.answer-summary strong { color: #2fb8aa; font-size: 16px; }
+.answer-summary strong { color: var(--el-color-primary-dark-2); font-size: 16px; }
 .answer-summary em { color: #94a3b8; font-size: 12px; font-style: normal; }
 
 @media (max-width: 720px) {
-  .question-meta-grid { grid-template-columns: 1fr; }
+  .question-scope, .question-meta-grid { grid-template-columns: 1fr; }
 }
 </style>

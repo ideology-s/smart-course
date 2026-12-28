@@ -216,19 +216,16 @@ onMounted(() => {
 
 <template>
   <section class="wenshu-settings-container">
-    
+
     <header class="settings-hero">
-      <div class="hero-titles">
-        <h1 class="page-title">个人设置</h1>
-        <p class="page-desc">管理您的基础资料、账号安全与平台偏好设置。</p>
-      </div>
+      <h1 class="page-title">个人设置</h1>
       <button class="save-btn" type="button" :disabled="saving" @click="handleSaveProfile">
         <el-icon><Check /></el-icon> {{ saving ? '保存中...' : '保存更改' }}
       </button>
     </header>
 
     <div class="settings-content-scroll">
-      
+
       <article class="modern-card profile-card">
         <div class="card-header">
           <div class="card-title">
@@ -249,9 +246,9 @@ onMounted(() => {
             <div class="avatar-wrapper">
               <el-avatar
                 :size="100"
-                :src="user?.avatarUrl || `https://api.dicebear.com/7.x/notionists/svg?seed=${user?.username || 'default'}`"
+                :src="user?.avatarUrl || ''"
                 class="user-avatar"
-              />
+              >{{ (user?.realName || user?.username || '学生').slice(0, 1) }}</el-avatar>
               <button class="avatar-edit-btn" type="button" aria-label="更换头像" :disabled="avatarUploading" @click="triggerAvatarUpload">
                 <el-icon v-if="avatarUploading" class="is-loading"><EditPen /></el-icon>
                 <el-icon v-else><EditPen /></el-icon>
@@ -332,7 +329,7 @@ onMounted(() => {
               </div>
               <div class="item-info">
                 <h3>登录密码</h3>
-                <p>已设置。建议您定期更改密码以保护账号安全。</p>
+
               </div>
             </div>
             <button class="action-btn ghost" type="button" @click="passwordDialogVisible = true">修改密码</button>
@@ -345,7 +342,7 @@ onMounted(() => {
               </div>
               <div class="item-info">
                 <h3>绑定邮箱</h3>
-                <p>当前绑定：{{ user?.email || '未设置' }}</p>
+                <p>{{ user?.email || '未绑定邮箱' }}</p>
               </div>
             </div>
             <button class="action-btn ghost" type="button" @click="openEmailDialog">更换邮箱</button>
@@ -407,22 +404,21 @@ onMounted(() => {
 <style scoped>
 /* =========== 核心设计系统变量 =========== */
 .wenshu-settings-container {
-  --primary-color: #1A62FF;
-  --primary-hover: #0D50E6;
   --warning-color: #FF7D00;
   --text-main: #1D2129;
   --text-regular: #4E5969;
-  --text-secondary: #86909C;
+  --text-secondary: #617087;
   --border-light: #F2F3F5;
   --bg-white: #FFFFFF;
   --bg-page: transparent;
-  --card-shadow: 0 4px 20px rgba(0, 0, 0, 0.03);
+  --card-shadow: 0 4px 20px rgb(14 39 86 / 4%);
 
   flex: 1;
   display: flex;
   flex-direction: column;
   gap: 20px;
   height: 100%;
+  min-height: 0;
 }
 
 /* =========== 1. 顶部 Hero 区 =========== */
@@ -430,23 +426,21 @@ onMounted(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  background: var(--bg-white);
-  border-radius: 20px;
-  padding: 24px 32px;
-  box-shadow: var(--card-shadow);
-  border: 1px solid var(--border-light);
   flex-shrink: 0;
+  padding: 16px clamp(16px, 2vw, 32px);
+  border-radius: 18px;
+  background: var(--bg-white);
+  border: 1px solid var(--border-light);
+  box-shadow: var(--card-shadow);
 }
-
-.page-title { margin: 0 0 8px 0; font-size: 22px; font-weight: 700; color: var(--text-main); }
-.page-desc { margin: 0; font-size: 14px; color: var(--text-secondary); line-height: 1.5; }
+.page-title { margin: 0; font-size: 22px; font-weight: 600; color: var(--text-main); }
 
 .save-btn {
   background: var(--primary-color);
   color: white; border: none;
   padding: 10px 24px; border-radius: 10px; font-size: 14px; font-weight: 600;
   cursor: pointer; display: flex; align-items: center; gap: 6px;
-  box-shadow: 0 4px 12px rgba(26, 98, 255, 0.2); transition: 0.3s;
+  transition: background-color 0.18s;
 }
 .save-btn:hover { background: var(--primary-hover); transform: translateY(-2px); }
 
@@ -466,7 +460,7 @@ onMounted(() => {
 /* 基础卡片规范 */
 .modern-card {
   background: var(--bg-white);
-  border-radius: 20px;
+  border-radius: 18px;
   padding: 28px 32px;
   box-shadow: var(--card-shadow);
   border: 1px solid var(--border-light);
@@ -542,7 +536,7 @@ onMounted(() => {
 .modern-input :deep(.el-input__wrapper.is-focus) {
   background-color: var(--bg-white);
   border-color: var(--primary-color);
-  box-shadow: 0 0 0 3px rgba(26, 98, 255, 0.1);
+  box-shadow: 0 0 0 3px rgba(59, 108, 255, 0.1);
 }
 .modern-input :deep(.is-disabled .el-input__wrapper) {
   background-color: #F2F3F5;
@@ -634,7 +628,7 @@ onMounted(() => {
   padding: 4px 12px; border-radius: 6px; font-size: 12px; font-weight: 600;
 }
 .status-open { color: #10b981; background: #ecfdf5; }
-.status-archived { color: var(--text-secondary); background: #f2f3f5; }
+.status-archived { color: var(--text-secondary); background: #F2F3F5; }
 
 /* =========== 响应式 =========== */
 @media (max-width: 960px) {

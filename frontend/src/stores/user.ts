@@ -1,28 +1,7 @@
-import { reactive, readonly } from 'vue'
+import { readonly } from 'vue'
+import { authState as state, clearAuth, storedToken } from './authStorage'
 import { login as loginApi, register as registerApi, getMe } from '../api/auth'
 import type { LoginParams, RegisterParams, UserInfo } from '../api/auth'
-
-interface UserState {
-  token: string
-  user: UserInfo | null
-  loading: boolean
-}
-
-const readAuthStorage = () => {
-  const storage = localStorage.getItem('token') ? localStorage : sessionStorage
-  return {
-    token: storage.getItem('token') || '',
-    user: JSON.parse(storage.getItem('user') || 'null') as UserInfo | null,
-  }
-}
-
-const initialAuth = readAuthStorage()
-
-const state = reactive<UserState>({
-  token: initialAuth.token,
-  user: initialAuth.user,
-  loading: false,
-})
 
 function authStorage(remember = true) {
   return remember ? localStorage : sessionStorage
@@ -36,18 +15,6 @@ function setToken(token: string, remember = true) {
 function setUser(user: UserInfo, remember = true) {
   state.user = user
   authStorage(remember).setItem('user', JSON.stringify(user))
-}
-
-function clearStorage(storage: Storage) {
-  storage.removeItem('token')
-  storage.removeItem('user')
-}
-
-function clearAuth() {
-  state.token = ''
-  state.user = null
-  clearStorage(localStorage)
-  clearStorage(sessionStorage)
 }
 
 async function login(params: LoginParams, remember = true) {
@@ -74,18 +41,25 @@ async function register(params: RegisterParams) {
 }
 
 async function fetchUser() {
-  if (!state.token) return null
+  const token = state.token
+  if (!token) return null
   try {
     const res = await getMe()
+    if (token !== storedToken()) return null
     setUser(res.data, Boolean(localStorage.getItem('token')))
     return res.data
   } catch {
-    clearAuth()
+    if (token === storedToken()) clearAuth()
     return null
   }
 }
 
 function logout() {
+  if (state.token && typeof window.fetch === 'function') {
+    void window.fetch((import.meta.env.VITE_API_BASE_URL || '') + '/api/auth/logout', {
+      method:'POST', headers: {Authorization:'Bearer ' + state.token}, keepalive:true,
+    }).catch(() => undefined)
+  }
   clearAuth()
   window.location.href = '/login'
 }

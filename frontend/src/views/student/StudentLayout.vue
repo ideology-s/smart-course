@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, provide, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
 import { useUserStore } from '../../stores/user'
 import { getWeeklyOverview } from '../../api/student'
 import { getNotifications, type Notification } from '../../api/notifications'
@@ -11,7 +11,6 @@ import {
   Calendar,
   CaretBottom,
   ChatDotRound,
-  CircleCheckFilled,
   Document,
   Files,
   HomeFilled,
@@ -20,11 +19,23 @@ import {
   Reading,
   Setting,
   SwitchButton,
-  Top,
   TrendCharts,
 } from '@element-plus/icons-vue'
 
+import JoinClassForm from '../../components/student/JoinClassForm.vue'
+import { currentClass, refreshStudentClasses, resetStudentClass, selectStudentClass, studentScope } from '../../stores/studentClass'
+
 const router = useRouter()
+const route = useRoute()
+const joinDialog = ref(false)
+
+async function changeClass(id: number) {
+  for (const parent of ['/student/courses', '/student/tasks', '/student/qa']) {
+    if (route.path.startsWith(parent + '/') && await router.replace(parent)) return
+  }
+  selectStudentClass(id)
+}
+
 const userStore = useUserStore()
 
 const user = computed(() => userStore.state.user)
@@ -33,8 +44,7 @@ const studentNo = computed(() => String(profile.value.studentNo || user.value?.u
 const school = computed(() => String(profile.value.school || '未填写学院'))
 const grade = computed(() => String(profile.value.grade || profile.value.title || ''))
 const displayName = computed(() => user.value?.realName || user.value?.username || '同学')
-const roleLine = computed(() => grade.value ? `${school.value} · ${grade.value}` : school.value)
-const avatarSrc = computed(() => user.value?.avatarUrl || `https://api.dicebear.com/7.x/notionists/svg?seed=${user.value?.username || 'student'}`)
+const avatarSrc = computed(() => user.value?.avatarUrl || '')
 
 function handleUserCommand(command: string) {
   if (command === 'settings') {
@@ -42,25 +52,43 @@ function handleUserCommand(command: string) {
     return
   }
   if (command === 'logout') {
+    resetStudentClass()
     userStore.logout()
   }
 }
 
-onMounted(() => {
-  userStore.fetchUser()
+onMounted(async () => {
+  if (!await userStore.fetchUser()) {
+    await router.replace('/login')
+    return
+  }
+  await refreshStudentClasses()
+})
+
+watch(() => user.value?.id, (id, previous) => {
+  if (previous && previous !== id) resetStudentClass()
 })
 
 // ================= 本周学习概览数据 =================
 const weeklyStudyHours = ref(0)
+const weeklyStudySeconds = ref(0)
 const continuousStudyDays = ref(0)
 const studyDaysThisWeek = ref(0)
+const weeklyReady = ref(false)
 
 async function fetchWeeklyOverview() {
   try {
-    const res = await getWeeklyOverview()
+    const id = studentScope.classId
+    weeklyReady.value = false
+    weeklyStudyHours.value = continuousStudyDays.value = studyDaysThisWeek.value = 0
+    if (!id) return
+    const res = await getWeeklyOverview(id)
+    if (studentScope.classId !== id) return
     weeklyStudyHours.value = res.data?.weeklyStudyHours ?? 0
+    weeklyStudySeconds.value = res.data?.weeklyStudySeconds ?? 0
     continuousStudyDays.value = res.data?.continuousStudyDays ?? 0
     studyDaysThisWeek.value = res.data?.studyDaysThisWeek ?? 0
+    weeklyReady.value = true
   } catch {
     // handled by interceptor
   }
@@ -84,7 +112,7 @@ async function loadScheduledMeetingCount() {
   try {
     const res = await getStudentQaMeetings()
     const meetings = res.data || []
-    scheduledMeetingCount.value = meetings.filter((meeting: QaMeeting) => meeting.status === 'SCHEDULED').length
+    scheduledMeetingCount.value = meetings.filter((meeting: QaMeeting) => meeting.classId === studentScope.classId && meeting.status === 'SCHEDULED').length
   } catch {
     scheduledMeetingCount.value = 0
   }
@@ -96,8 +124,12 @@ provide('refreshUnreadCount', loadUnreadMessageCount)
 // 定时刷新未读数
 let refreshTimer: ReturnType<typeof setInterval> | null = null
 
-onMounted(() => {
+watch(() => studentScope.classId, () => {
   fetchWeeklyOverview()
+  loadScheduledMeetingCount()
+})
+
+onMounted(() => {
   loadNotifications()
   loadUnreadMessageCount()
   loadScheduledMeetingCount()
@@ -183,7 +215,16 @@ function formatNotificationTime(time: string): string {
 }
 
 // 弹窗状态
-const isSidebarCollapsed = ref(false)
+const narrowScreen = window.matchMedia?.('(max-width: 960px)')
+const isSidebarCollapsed = ref(narrowScreen?.matches ?? false)
+function fitSidebar() {
+  isSidebarCollapsed.value = narrowScreen?.matches ?? false
+}
+onMounted(() => narrowScreen?.addEventListener('change', fitSidebar))
+onBeforeUnmount(() => narrowScreen?.removeEventListener('change', fitSidebar))
+watch(() => route.path, () => {
+  if (narrowScreen?.matches) isSidebarCollapsed.value = true
+})
 let qaBadgeTimer: number | null = null
 
 function toggleSidebar() {
@@ -191,6 +232,7 @@ function toggleSidebar() {
 }
 
 function handleWindowFocus() {
+  void refreshStudentClasses()
   loadScheduledMeetingCount()
 }
 
@@ -198,7 +240,8 @@ function handleWindowFocus() {
 </script>
 
 <template>
-  <div class="wenshu-layout">
+  <div class="wenshu-layout" @keydown.esc="narrowScreen?.matches && (isSidebarCollapsed = true)">
+    <button v-if="!isSidebarCollapsed" class="sidebar-backdrop" aria-label="关闭导航" @click="toggleSidebar" />
     <aside class="app-sidebar" :class="{ collapsed: isSidebarCollapsed }">
       <div class="sidebar-header">
         <RouterLink class="brand" to="/student/home" aria-label="返回学生首页">
@@ -210,7 +253,8 @@ function handleWindowFocus() {
           <span class="brand-text">文枢</span>
         </RouterLink>
 
-        <button class="collapse-toggle" type="button" aria-label="收起或展开学生端导航" @click="toggleSidebar">
+        <button class="collapse-toggle" type="button" :aria-label="isSidebarCollapsed ? '展开导航' : '收起导航'"
+          :aria-expanded="!isSidebarCollapsed" @click="toggleSidebar">
           <svg viewBox="0 0 24 24" :class="{ 'is-flipped': isSidebarCollapsed }" aria-hidden="true">
             <path d="M4 6h16M4 12h10M4 18h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
           </svg>
@@ -224,6 +268,7 @@ function handleWindowFocus() {
           class="nav-item"
           :to="item.path"
           active-class="is-active"
+          :aria-label="item.label"
           :title="isSidebarCollapsed ? item.label : ''"
         >
           <span class="nav-item-content">
@@ -234,45 +279,45 @@ function handleWindowFocus() {
         </RouterLink>
       </nav>
 
-      <div class="sidebar-footer">
-        <div class="integrated-data-card">
-          <div class="data-section">
-            <div class="data-header"><el-icon><Calendar /></el-icon><span>本周学习概览</span></div>
-            <div class="data-main">
-              <span class="val">{{ weeklyStudyHours }}</span><span class="unit">小时</span>
-              <span class="trend text-success"><el-icon><Top /></el-icon> {{ studyDaysThisWeek }}天</span>
-            </div>
-          </div>
-          <div class="data-divider"></div>
-          <div class="data-section flex-row">
-            <div class="data-header"><span>连续学习</span></div>
-            <div class="data-main">
-              <span class="val small">{{ continuousStudyDays }}</span><span class="unit">天</span>
-              <el-icon v-if="continuousStudyDays > 0" class="text-success check-icon"><CircleCheckFilled /></el-icon>
-            </div>
-          </div>
+      <footer v-if="currentClass && weeklyReady && studyDaysThisWeek" class="sidebar-footer">
+        <div class="weekly-label"><el-icon><Calendar /></el-icon>本周学习</div>
+        <div class="weekly-figures">
+          <strong v-if="weeklyStudySeconds < 60">{{ weeklyStudySeconds }} 秒</strong>
+          <strong v-else-if="weeklyStudySeconds < 3600">{{ Math.floor(weeklyStudySeconds / 60) }} 分钟</strong>
+          <strong v-else>{{ weeklyStudyHours }} 小时</strong>
+          <span>{{ studyDaysThisWeek }} 天</span>
         </div>
-      </div>
+        <div class="weekly-streak" v-if="continuousStudyDays > 1">连续学习 <b>{{ continuousStudyDays }} 天</b></div>
+      </footer>
     </aside>
 
     <section class="workspace-shell">
       <header class="app-header">
+        <div v-if="route.name !== 'student-home' || !currentClass || studentScope.classes.length > 1" class="class-switch">
+
+          <el-select v-if="studentScope.classes.length > 1" :model-value="studentScope.classId"
+            placeholder="选择学期和教学班" aria-label="学期和教学班" style="width: 290px" @change="changeClass">
+            <el-option v-for="item in studentScope.classes" :key="item.id" :value="item.id"
+              :label="[item.semester, item.className].filter(Boolean).join(' · ')" />
+          </el-select>
+          <span v-else-if="currentClass && route.name !== 'student-home'">{{ currentClass.semester }} · {{ currentClass.className }}</span>
+          <el-button v-if="route.name !== 'student-home' || !currentClass" text type="primary" :disabled="route.name === 'student-task-quiz'" @click="joinDialog = true">加入教学班</el-button>
+        </div>
         <div class="action-area">
           
           <!-- 个人资料区 -->
-          <el-dropdown trigger="hover" popper-class="profile-dropdown-popper" @command="handleUserCommand">
+          <el-dropdown trigger="click" popper-class="profile-dropdown-popper" @command="handleUserCommand">
             <button class="user-profile" type="button" aria-label="打开个人菜单">
-              <el-avatar :size="36" :src="avatarSrc" />
+              <el-avatar :size="36" :src="avatarSrc">{{ displayName.slice(0, 1) }}</el-avatar>
               <div class="user-info">
                 <span class="user-name">{{ displayName }}</span>
-                <span class="user-role">{{ roleLine }}</span>
               </div>
               <el-icon class="dropdown-icon"><CaretBottom /></el-icon>
             </button>
             <template #dropdown>
               <div class="profile-menu-card">
                 <div class="profile-menu-head">
-                  <el-avatar :size="44" :src="avatarSrc" />
+                  <el-avatar :size="44" :src="avatarSrc">{{ displayName.slice(0, 1) }}</el-avatar>
                   <div>
                     <strong>{{ displayName }}</strong>
                     <span>{{ user?.userType === 'STUDENT' ? '学生端账号' : '用户账号' }}</span>
@@ -309,7 +354,26 @@ function handleWindowFocus() {
       </header>
 
       <main class="app-main">
-        <RouterView />
+        <el-skeleton v-if="!studentScope.ready" :rows="6" animated />
+        <el-empty v-else-if="studentScope.failed" description="未能获取教学班">
+          <el-button @click="refreshStudentClasses()">重新加载</el-button>
+        </el-empty>
+        <RouterView v-else-if="currentClass || route.path === '/student/settings' || route.path === '/student/messages'"
+          :key="String(user?.id) + ':' + studentScope.classId + ':' + route.path" />
+        <el-empty v-else-if="!studentScope.classes.length" description="尚未加入教学班">
+          <el-button type="primary" @click="joinDialog = true">使用邀请码加入</el-button>
+        </el-empty>
+        <section v-else class="class-choices">
+          <h1>选择教学班</h1>
+          <el-table :data="studentScope.classes" @row-click="(item: { id: number }) => changeClass(item.id)">
+            <el-table-column prop="semester" label="学期" />
+            <el-table-column prop="className" label="教学班" />
+            <el-table-column width="110"><template #default="{ row }"><el-button link type="primary" @click.stop="changeClass(row.id)">进入班级</el-button></template></el-table-column>
+          </el-table>
+        </section>
+        <el-dialog v-model="joinDialog" title="加入教学班" width="400px" append-to-body destroy-on-close>
+          <JoinClassForm dialog @joined="joinDialog = false" @cancel="joinDialog = false" />
+        </el-dialog>
       </main>
     </section>
 
@@ -321,13 +385,32 @@ function handleWindowFocus() {
   margin: 0; padding: 0; overflow: hidden;
 }
 
+:global(body:has(.wenshu-layout)) {
+  --el-color-primary: #3b6cff;
+  --el-color-primary-dark-2: #2955d9;
+  --el-color-primary-light-3: #6087ff;
+  --el-color-primary-light-5: #9db6ff;
+  --el-color-primary-light-7: #c4d3ff;
+  --el-color-primary-light-8: #d8e2ff;
+  --el-color-primary-light-9: #edf3ff;
+  --el-table-row-hover-bg-color: #f4f7ff;
+  --el-mask-color: rgb(15 28 58 / 42%);
+}
+.wenshu-layout :deep(:focus-visible) { outline-color: var(--primary-color) }
+.wenshu-layout :deep(::selection) { background: #d6e3ff; color: #183367 }
+.wenshu-layout :deep(.el-table) {
+  --el-table-header-bg-color: #f5f8fe;
+  --el-table-row-hover-bg-color: #f3f7ff;
+}
+.wenshu-layout :deep(.el-table th) { color: #475569 }
+
 .wenshu-layout {
   --primary-color: #3b6cff;
   --primary-hover: #2955d9;
   --ai-purple: #8b5cf6;
   --text-main: #1e293b;
   --text-regular: #475569;
-  --text-secondary: #94a3b8;
+  --text-secondary: #66768b;
   --border-color: #e2e8f0;
   --bg-page: #f4f6f9;
   --bg-white: #ffffff;
@@ -337,7 +420,7 @@ function handleWindowFocus() {
   --card-shadow: 0 4px 16px rgba(0, 0, 0, 0.04);
   --border-radius-lg: 16px;
 
-  width: 100vw; height: 100vh;
+  width: 100%; height: 100dvh;
   display: flex;
   background-color: var(--bg-page); color: var(--text-main);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
@@ -347,7 +430,7 @@ function handleWindowFocus() {
 /* =========== 侧边栏与右侧工作区 =========== */
 .app-sidebar {
   width: 200px;
-  height: 100vh;
+  height: 100dvh;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -421,8 +504,8 @@ function handleWindowFocus() {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 34px;
+  height: 34px;
   border: none;
   background: transparent;
   color: #95a0aa;
@@ -449,7 +532,7 @@ function handleWindowFocus() {
 .workspace-shell {
   min-width: 0;
   flex: 1;
-  height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
   background: #f5f7f8;
@@ -526,7 +609,7 @@ function handleWindowFocus() {
 .notification-dot.is-read-dot { background: transparent; box-shadow: none; }
 
 .nav-badge {
-  background: #f56c6c;
+  background: #bd3d3d;
   color: white;
   font-size: 11px;
   padding: 1px 6px;
@@ -567,15 +650,13 @@ function handleWindowFocus() {
   display: flex; align-items: center; gap: 10px; padding: 4px 8px 4px 4px; border-radius: 20px;
   background: transparent; border: none; outline: none; cursor: pointer; transition: background-color 0.2s ease;
 }
-:deep(.el-tooltip__trigger:focus-visible) { outline: none; }
 .user-profile:hover { background-color: var(--bg-page); }
 
 .user-info { display: flex; flex-direction: column; text-align: left; }
 .user-name { color: var(--text-main); font-size: 14px; font-weight: 600; line-height: 1.2; }
-.user-role { color: var(--text-secondary); font-size: 11px; margin-top: 2px; }
 
 .dropdown-icon { color: var(--text-secondary); transition: transform 0.2s ease; margin-left: 2px; }
-.user-profile:hover .dropdown-icon { transform: rotate(180deg); }
+.user-profile[aria-expanded="true"] .dropdown-icon { transform: rotate(180deg); }
 
 :global(.profile-dropdown-popper) { min-width: 260px; border-radius: 16px !important; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.08) !important; padding: 4px !important; }
 .profile-menu-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px; }
@@ -594,7 +675,7 @@ function handleWindowFocus() {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 0;
+  min-height: 0;
   padding: 12px 0;
   overflow-x: hidden;
   overflow-y: auto;
@@ -612,7 +693,7 @@ function handleWindowFocus() {
 .nav-item {
   position: relative;
   width: 100%;
-  height: 48px;
+  min-height: 48px;
   display: flex;
   align-items: center;
   padding: 0 20px;
@@ -669,18 +750,27 @@ function handleWindowFocus() {
   display: none;
 }
 
-.sidebar-footer { padding: 16px; }
-.collapsed .sidebar-footer { display: none; }
-.integrated-data-card { padding: 16px; border-radius: 12px; background-color: var(--bg-page); }
-.data-section { display: flex; flex-direction: column; }
-.data-section.flex-row { flex-direction: row; align-items: flex-end; justify-content: space-between; }
-.data-header { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; color: var(--text-secondary); font-size: 12px; }
-.data-main { display: flex; align-items: baseline; gap: 4px; }
-.data-main .val { color: var(--text-main); font-size: 20px; font-weight: 700; }
-.data-main .unit { color: var(--text-secondary); font-size: 12px; }
-.trend { display: flex; align-items: center; margin-left: auto; font-size: 12px; font-weight: 500; }
-.text-success { color: var(--success-color); }
-.data-divider { height: 1px; margin: 12px 0; background-color: #e2e8f0; }
+.collapsed .nav-badge { position: absolute; right: 4px; top: 4px }
+.sidebar-footer {
+  margin: 16px;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--bg-page);
+  color: #556781;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.weekly-label, .weekly-figures, .weekly-streak { display: flex; align-items: center; gap: 6px }
+.weekly-figures, .weekly-streak { justify-content: space-between; margin-top: 8px }
+.weekly-figures strong { font-weight: 650; font-size: 19px; color: var(--text-main) }
+.weekly-figures span { color: #087c5f }
+.weekly-streak { padding-top: 10px; border-top: 1px solid var(--border-color) }
+.weekly-streak b { color: var(--text-main) }
+.collapsed .sidebar-footer { display: none }
+@media (max-height: 650px) { .sidebar-footer { display: none } }
+@media (prefers-reduced-motion: reduce) {
+  .app-sidebar, .nav-item-content, .nav-item { transition: none }
+}
 
 .app-main { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; padding: 20px 24px; box-sizing: border-box; background: #f5f7f8; }
 .app-main::-webkit-scrollbar { width: 6px; }
@@ -880,5 +970,38 @@ function handleWindowFocus() {
   .all-message-detail {
     padding: 22px;
   }
+}
+.class-switch { display:flex; gap:18px; align-items:center; min-width:0; flex:1; font-size:14px; color:#526273 }
+.class-switch > span { text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
+.class-choices { max-width:850px; width:100%; margin:20px auto; }
+.class-choices h1 { font-size:21px; margin-bottom:18px }
+
+@media (max-width: 860px) {
+  .app-header { padding: 0 14px; gap: 10px }
+  .class-switch { gap: 8px }
+  .app-main { padding: 16px }
+}
+@media (max-width: 680px) {
+  .app-header { flex-wrap: wrap-reverse; height: auto; flex-basis: auto; padding: 10px }
+  .class-switch { flex: 1 1 100% }
+  .class-switch .el-select { flex: 1; min-width: 0 }
+}
+.sidebar-backdrop { display: none }
+@media (max-width: 960px) {
+  .wenshu-layout { padding-left: 64px }
+  .app-sidebar { position: fixed; inset: 0 auto 0 0 }
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    border: none;
+    z-index: 9;
+    background: rgb(15 28 58 / 30%);
+  }
+}
+@media (max-width: 520px) {
+  .wenshu-layout { padding-left: 52px }
+  .app-sidebar.collapsed { width: 52px }
+  .app-main { padding: 12px }
 }
 </style>

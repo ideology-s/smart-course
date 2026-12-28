@@ -305,7 +305,7 @@ class ExplicitBackendUseCaseExpansionTest {
 
     @Test
     void normalRegisterStudentRequest() {
-        RegisterRequest request = new RegisterRequest("STUDENT", "NEU", "s001", null, "s@example.com", "123456", "pw", "pw", "Alice");
+        RegisterRequest request = new RegisterRequest("STUDENT", "NEU", "s001", null, "s@example.com", "482910", "pw", "pw", "Alice");
 
         assertThat(request.studentNo()).isEqualTo("s001");
         assertThat(request.teacherNo()).isNull();
@@ -313,7 +313,7 @@ class ExplicitBackendUseCaseExpansionTest {
 
     @Test
     void normalRegisterTeacherRequest() {
-        RegisterRequest request = new RegisterRequest("TEACHER", "NEU", null, "t001", "t@example.com", "123456", "pw", "pw", "Bob");
+        RegisterRequest request = new RegisterRequest("TEACHER", "NEU", null, "t001", "t@example.com", "482910", "pw", "pw", "Bob");
 
         assertThat(request.teacherNo()).isEqualTo("t001");
         assertThat(request.studentNo()).isNull();
@@ -321,14 +321,14 @@ class ExplicitBackendUseCaseExpansionTest {
 
     @Test
     void boundaryRegisterRequestNullOptionalName() {
-        RegisterRequest request = new RegisterRequest("STUDENT", "NEU", "s002", null, "s2@example.com", "123456", "pw", "pw", null);
+        RegisterRequest request = new RegisterRequest("STUDENT", "NEU", "s002", null, "s2@example.com", "482910", "pw", "pw", null);
 
         assertThat(request.realName()).isNull();
     }
 
     @Test
     void exceptionRegisterRequestMismatchedPasswordsCaptured() {
-        RegisterRequest request = new RegisterRequest("STUDENT", "NEU", "s003", null, "s3@example.com", "123456", "pw", "other", null);
+        RegisterRequest request = new RegisterRequest("STUDENT", "NEU", "s003", null, "s3@example.com", "482910", "pw", "other", null);
 
         assertThat(request.password()).isNotEqualTo(request.confirmPassword());
     }
@@ -349,7 +349,7 @@ class ExplicitBackendUseCaseExpansionTest {
 
     @Test
     void normalAddClassStudentRequest() {
-        AddClassStudentRequest request = new AddClassStudentRequest(5L);
+        AddClassStudentRequest request = new AddClassStudentRequest(5L, null);
 
         assertThat(request.studentId()).isEqualTo(5L);
     }
@@ -548,14 +548,14 @@ class ExplicitBackendUseCaseExpansionTest {
 
     @Test
     void normalResetPasswordRequest() {
-        ResetPasswordRequest request = new ResetPasswordRequest("a@example.com", "123456", "new", "new");
+        ResetPasswordRequest request = new ResetPasswordRequest("a@example.com", "482910", "new", "new");
 
         assertThat(request.email()).isEqualTo("a@example.com");
     }
 
     @Test
     void normalUpdateProfileRequest() {
-        UpdateProfileRequest request = new UpdateProfileRequest("Alice", "a@example.com", "123456", "/a.png", "NEU", "Software", "2026");
+        UpdateProfileRequest request = new UpdateProfileRequest("Alice", "a@example.com", "482910", "/a.png", "NEU", "Software", "2026");
 
         assertThat(request.realName()).isEqualTo("Alice");
     }
@@ -569,7 +569,7 @@ class ExplicitBackendUseCaseExpansionTest {
 
     @Test
     void normalCreateTeacherStudentRequest() {
-        CreateTeacherStudentRequest request = new CreateTeacherStudentRequest("Alice", "s001", "a@example.com", "NEU", "Software", "CS", 1L, "123456");
+        CreateTeacherStudentRequest request = new CreateTeacherStudentRequest("Alice", "s001", "a@example.com", "NEU", "Software", "CS", 1L, "482910");
 
         assertThat(request.classId()).isEqualTo(1L);
     }

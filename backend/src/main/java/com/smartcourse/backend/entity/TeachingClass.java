@@ -8,6 +8,12 @@ import java.time.LocalDate;
 @Entity
 @Table(name = "teaching_class")
 public class TeachingClass extends BaseEntity {
+    @Column(name = "course_id")
+    private Long courseId;
+
+    public Long getCourseId() { return courseId; }
+    public void setCourseId(Long courseId) { this.courseId = courseId; }
+
 
     @Column(name = "teacher_id", nullable = false)
     private Long teacherId;

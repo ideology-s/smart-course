@@ -123,38 +123,33 @@ class ControllerBranchCoverageTest {
         AiKnowledgeGraphService graphService = mock(AiKnowledgeGraphService.class);
         AiCourseCatalogService catalogService = mock(AiCourseCatalogService.class);
         AiController aiController = new AiController(aiResultRepository, graphService, catalogService);
-        when(aiResultRepository.save(any(AiResult.class))).thenAnswer(invocation -> {
-            AiResult result = invocation.getArgument(0);
-            if (result.getId() == null) {
-                result.setId(1L);
-            }
-            return result;
-        });
+        ControllerSecurityFixtures.teacher(aiController, 7L, 100L);
+        org.springframework.test.util.ReflectionTestUtils.setField(aiController, "scope",
+                mock(com.smartcourse.backend.service.TeachingScope.class));
         AiKnowledgeGraphDraft draft = new AiKnowledgeGraphDraft(
                 List.of(new AiKnowledgeGraphDraft.Node("Root", "N1", "", "EASY", 0, null)),
                 List.of()
         );
         when(graphService.generateDraft(100L)).thenReturn(draft);
 
-        AiResult extract = aiController.extractKnowledge(new KnowledgeExtractRequest(9L)).getData();
-        assertThat(extract.getResultType()).isEqualTo("KNOWLEDGE_EXTRACT");
-        assertThat(extract.getTargetId()).isEqualTo(9L);
+        assertThatThrownBy(()->aiController.extractKnowledge(new KnowledgeExtractRequest(9L)))
+                .isInstanceOfSatisfying(BusinessException.class,e->assertThat(e.getCode()).isEqualTo(501));
         assertThat(aiController.generateKnowledgeGraphDraft(new AiController.KnowledgeGraphDraftRequest(100L)).getData())
                 .isSameAs(draft);
 
         AiResult saved = new AiResult();
         saved.setId(1L);
+        saved.setClassId(100L);
         saved.setStatus("SUCCEEDED");
         when(aiResultRepository.findById(1L)).thenReturn(Optional.of(saved));
         assertThat(aiController.getResult(1L).getData()).isSameAs(saved);
         assertThatThrownBy(() -> aiController.getResult(404L)).isInstanceOf(BusinessException.class);
 
-        AiResult recommendation = aiController.createRecommendations(new RecommendationRequest(100L, 5L)).getData();
-        assertThat(recommendation.getResultType()).isEqualTo("RECOMMENDATION");
-        assertThat(recommendation.getStatus()).isEqualTo("SUCCEEDED");
-        AiResult review = aiController.review(new AiReviewRequest("SUBMISSION", 20L)).getData();
-        assertThat(review.getResultType()).isEqualTo("REVIEW");
-        assertThat(review.getTargetId()).isEqualTo(20L);
+        assertThatThrownBy(()->aiController.createRecommendations(new RecommendationRequest(100L, 5L)))
+                .isInstanceOfSatisfying(BusinessException.class,e->assertThat(e.getCode()).isEqualTo(501));
+        assertThatThrownBy(()->aiController.review(new AiReviewRequest("SUBMISSION", 20L)))
+                .isInstanceOfSatisfying(BusinessException.class,e->assertThat(e.getCode()).isEqualTo(501));
+        org.mockito.Mockito.verify(aiResultRepository,org.mockito.Mockito.never()).save(any());
     }
 
     private static final class FailingEmitter extends SseEmitter {
@@ -189,7 +184,9 @@ class ControllerBranchCoverageTest {
         PasswordEncoder passwordEncoder = mock(PasswordEncoder.class);
         VerificationCodeService verification = mock(VerificationCodeService.class);
         AuthController controller = new AuthController(
-                userRepository, studentProfileRepository, teacherProfileRepository, passwordEncoder, verification
+                userRepository, studentProfileRepository, teacherProfileRepository,
+                mock(com.smartcourse.backend.service.FoundationDataService.class), passwordEncoder, verification,
+                new com.smartcourse.backend.service.SessionTokens()
         );
 
         User teacher = user(7L, "t007", "Teacher Wang", "TEACHER");
@@ -209,9 +206,9 @@ class ControllerBranchCoverageTest {
         when(teacherProfileRepository.findByUserIdAndDeletedFalse(7L)).thenReturn(Optional.of(teacherProfile));
 
         Map<String, Object> registered = controller.register(new RegisterRequest(
-                "TEACHER", "NEU", null, "t007", "teacher@example.com", "123456", "pw", "pw", ""
+                "TEACHER", "NEU", null, "t007", "teacher@example.com", "482910", "pw", "pw", ""
         )).getData();
-        assertThat(registered).containsEntry("token", "user-7");
+        assertThat(registered.get("token").toString()).matches("[a-zA-Z0-9_-]{43}");
 
         controller.sendVerificationCode(new SendVerificationCodeRequest("teacher@example.com", "UPDATE_EMAIL"));
         verify(verification).sendCode("teacher@example.com", "UPDATE_EMAIL");
@@ -219,31 +216,31 @@ class ControllerBranchCoverageTest {
 
         when(userRepository.findByUsernameAndDeletedFalse("dup")).thenReturn(Optional.of(teacher));
         assertThatThrownBy(() -> controller.register(new RegisterRequest(
-                "TEACHER", "NEU", null, "dup", "dup@example.com", "123456", "pw", "pw", null
+                "TEACHER", "NEU", null, "dup", "dup@example.com", "482910", "pw", "pw", null
         ))).isInstanceOf(BusinessException.class);
         when(studentProfileRepository.findByStudentNoAndDeletedFalse("s999")).thenReturn(Optional.of(profile(9L, "s999", null, null)));
         assertThatThrownBy(() -> controller.register(new RegisterRequest(
-                "STUDENT", "NEU", "s999", null, "s999@example.com", "123456", "pw", "pw", null
+                "STUDENT", "NEU", "s999", null, "s999@example.com", "482910", "pw", "pw", null
         ))).isInstanceOf(BusinessException.class);
         when(teacherProfileRepository.findByTeacherNoAndDeletedFalse("taken")).thenReturn(Optional.of(teacherProfile));
         assertThatThrownBy(() -> controller.register(new RegisterRequest(
-                "TEACHER", "NEU", null, "taken", "taken@example.com", "123456", "pw", "pw", null
+                "TEACHER", "NEU", null, "taken", "taken@example.com", "482910", "pw", "pw", null
         ))).isInstanceOf(BusinessException.class);
 
         assertThatThrownBy(() -> controller.register(new RegisterRequest(
-                "ADMIN", "NEU", null, null, "a@example.com", "123456", "pw", "pw", null
+                "ADMIN", "NEU", null, null, "a@example.com", "482910", "pw", "pw", null
         ))).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> controller.register(new RegisterRequest(
-                "TEACHER", "", null, "blank-school", "blank@example.com", "123456", "pw", "pw", null
+                "TEACHER", "", null, "blank-school", "blank@example.com", "482910", "pw", "pw", null
         ))).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> controller.register(new RegisterRequest(
-                "TEACHER", "NEU", null, "blank-password", "blank-pw@example.com", "123456", "", "pw", null
+                "TEACHER", "NEU", null, "blank-password", "blank-pw@example.com", "482910", "", "pw", null
         ))).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> controller.register(new RegisterRequest(
-                "TEACHER", "NEU", null, "mismatch", "mismatch@example.com", "123456", "pw", "other", null
+                "TEACHER", "NEU", null, "mismatch", "mismatch@example.com", "482910", "pw", "other", null
         ))).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> controller.register(new RegisterRequest(
-                "STUDENT", "NEU", null, null, "s@example.com", "123456", "pw", "pw", null
+                "STUDENT", "NEU", null, null, "s@example.com", "482910", "pw", "pw", null
         ))).isInstanceOf(BusinessException.class);
 
         when(userRepository.findByUsernameAndDeletedFalse("t007")).thenReturn(Optional.of(teacher));
@@ -258,7 +255,7 @@ class ControllerBranchCoverageTest {
                 .isInstanceOf(BusinessException.class);
         when(passwordEncoder.matches("old", "hash")).thenReturn(false);
         assertThatThrownBy(() -> controller.changePassword("Bearer user-7", new ChangePasswordRequest("old", "new", "new")))
-                .isInstanceOf(BusinessException.class);
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(400));
         when(passwordEncoder.matches("old", "hash")).thenReturn(true);
         assertThatThrownBy(() -> controller.changePassword("Bearer user-7", new ChangePasswordRequest("old", "old", "old")))
                 .isInstanceOf(BusinessException.class);
@@ -310,7 +307,11 @@ class ControllerBranchCoverageTest {
         ClassStudentRepository classStudentRepository = mock(ClassStudentRepository.class);
         UserRepository userRepository = mock(UserRepository.class);
         StudentProfileRepository profileRepository = mock(StudentProfileRepository.class);
-        ClassController controller = new ClassController(classRepository, classStudentRepository, userRepository, profileRepository);
+        var foundationData = mock(com.smartcourse.backend.service.FoundationDataService.class);
+        var admin = new com.smartcourse.backend.entity.FoundationClass();
+        when(foundationData.activeClasses()).thenReturn(List.of(admin));
+        when(foundationData.classSummary(any())).thenReturn(Map.of("college","Software","major","CS"));
+        ClassController controller = new ClassController(classRepository, classStudentRepository, userRepository, foundationData);
 
         TeachingClass courseClass = teachingClass(100L, 7L, "Class A", "COURSE");
         TeachingClass importedClass = teachingClass(200L, 8L, "Imported A", "IMPORTED");
@@ -355,11 +356,11 @@ class ControllerBranchCoverageTest {
         assertThat(controller.getClassDetail("Bearer user-7", 100L).getData()).containsEntry("className", "Class A");
 
         when(classStudentRepository.findByClassIdAndStudentIdAndDeletedFalse(100L, 5L)).thenReturn(Optional.empty());
-        ClassStudent added = controller.addStudent(100L, new AddClassStudentRequest(5L)).getData();
+        ClassStudent added = controller.addStudent(100L, new AddClassStudentRequest(5L, null)).getData();
         assertThat(added.getStatus()).isEqualTo("ACTIVE");
 
         when(classStudentRepository.findByClassIdAndStudentIdAndDeletedFalse(100L, 5L)).thenReturn(Optional.of(relation));
-        assertThatThrownBy(() -> controller.addStudent(100L, new AddClassStudentRequest(5L)))
+        assertThatThrownBy(() -> controller.addStudent(100L, new AddClassStudentRequest(5L, null)))
                 .isInstanceOf(BusinessException.class);
         assertThat(controller.listStudents(100L, 1, 10).getData().getTotal()).isEqualTo(1L);
 
@@ -434,8 +435,12 @@ class ControllerBranchCoverageTest {
         UserRepository userRepository = mock(UserRepository.class);
         StudentProfileRepository profileRepository = mock(StudentProfileRepository.class);
         PasswordEncoder passwordEncoder = mock(PasswordEncoder.class);
+        var foundationData = mock(com.smartcourse.backend.service.FoundationDataService.class);
+        var entry = new com.smartcourse.backend.entity.FoundationStudent();
+        when(foundationData.activeStudents()).thenReturn(List.of(entry));
+        when(foundationData.studentSummary(entry)).thenReturn(Map.of("name","Alice","studentNo","s005"));
         TeacherStudentController controller = new TeacherStudentController(
-                classRepository, classStudentRepository, userRepository, profileRepository, passwordEncoder
+                classRepository, classStudentRepository, userRepository, profileRepository, passwordEncoder, foundationData
         );
 
         TeachingClass firstClass = teachingClass(100L, 7L, "Class A", "COURSE");
@@ -454,8 +459,8 @@ class ControllerBranchCoverageTest {
         when(classStudentRepository.save(any(ClassStudent.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         PageResult<Map<String, Object>> students = controller.listStudents("Bearer user-7", 1, 10, "Alice", null, "CS").getData();
-        assertThat(students.getTotal()).isEqualTo(1L);
-        assertThat(students.getRecords().get(0).get("className").toString()).contains("Class A", "Class B");
+        assertThat(students.getTotal()).isEqualTo(2L);
+        assertThat(students.getRecords()).extracting(row -> row.get("className")).containsExactlyInAnyOrder("Class A", "Class B");
         assertThat(controller.listStudents("Bearer user-7", 1, 10, "", 100L, "").getData().getTotal()).isEqualTo(1L);
         assertThat(controller.listStudents("Bearer user-7", 1, 10, "missing", null, "").getData().getTotal()).isZero();
 
@@ -546,9 +551,16 @@ class ControllerBranchCoverageTest {
         LearningTask dueTask = task(301L, 100L, "Homework", LocalDateTime.now().plusDays(1));
         TaskSubmission submission = submission(300L, 5L, "GRADED", new BigDecimal("90"));
         GradeItem grade = grade(100L, 5L, new BigDecimal("90"), new BigDecimal("100"));
+        gradedTask.setStatus("GRADED");
+        grade.setTaskId(gradedTask.getId());
+        var book=mock(com.smartcourse.backend.service.GradebookService.class);
+        when(book.studentSummary(100L,5L)).thenReturn(new com.smartcourse.backend.service.GradebookService.Summary(
+                grade.getScore(),null,BigDecimal.TEN,1));
+        org.springframework.test.util.ReflectionTestUtils.setField(controller,"gradebook",book);
         QaQuestion question = new QaQuestion();
         question.setId(400L);
         question.setStudentId(5L);
+        question.setClassId(100L);
         QaMessage teacherReply = new QaMessage();
         teacherReply.setContent("answer from teacher");
         teacherReply.setCreatedAt(LocalDateTime.now());
@@ -637,18 +649,25 @@ class ControllerBranchCoverageTest {
         when(submissionRepository.findByTaskIdAndStudentId(302L, 5L))
                 .thenReturn(Optional.of(submission(302L, 5L, "SUBMITTED", null)));
         when(submissionRepository.findByTaskIdAndStudentId(303L, 5L)).thenReturn(Optional.empty());
+        when(submissionRepository.findByStudentIdAndDeletedFalse(5L)).thenReturn(
+                List.of(submission,submission(302L, 5L, "SUBMITTED", null)));
         List<?> outlineTasks = (List<?>) controller.getCourseOutline("Bearer user-5", 100L).getData().get("tasks");
         assertThat(outlineTasks.toString()).contains("in-progress", "overdue");
 
         List<GradeItem> manyGrades = new ArrayList<>();
+        List<LearningTask> publishedTasks = new ArrayList<>();
         for (int index = 0; index < 9; index++) {
             GradeItem item = grade(100L, 11L, new BigDecimal("90"), new BigDecimal("100"));
             item.setGradedAt(LocalDateTime.now().minusHours(index));
+            var testTask = task(400L+index,100L,"作业 "+index,LocalDateTime.now().minusDays(2));
+            testTask.setStatus("GRADED");
+            item.setTaskId(testTask.getId());
+            publishedTasks.add(testTask);
             manyGrades.add(item);
         }
         when(classStudentRepository.findByStudentIdAndDeletedFalse(11L)).thenReturn(List.of(relation(100L, 11L)));
         when(gradeRepository.findByStudentId(11L)).thenReturn(manyGrades);
-        when(taskRepository.findByClassIdInAndDeletedFalse(List.of(100L))).thenReturn(List.of());
+        when(taskRepository.findByClassIdInAndDeletedFalse(List.of(100L))).thenReturn(publishedTasks);
         when(submissionRepository.findByStudentIdAndDeletedFalse(11L)).thenReturn(List.of());
         when(resourceRepository.findByClassIdAndDeletedFalse(100L)).thenReturn(List.of());
         when(questionRepository.findByStudentIdAndDeletedFalse(11L)).thenReturn(List.of());
@@ -684,8 +703,8 @@ class ControllerBranchCoverageTest {
         when(resourceRepository.findById(200L)).thenReturn(Optional.of(active));
         when(resourceRepository.findById(404L)).thenReturn(Optional.empty());
         when(resourceRepository.save(any(CourseResource.class))).thenAnswer(invocation -> invocation.getArgument(0));
-        when(classRepository.findById(100L)).thenReturn(Optional.of(courseClass));
-        when(userRepository.findByIdAndDeletedFalse(7L)).thenReturn(Optional.of(teacher));
+        when(classRepository.findAllById(List.of(100L))).thenReturn(List.of(courseClass));
+        when(userRepository.findAllById(List.of(7L))).thenReturn(List.of(teacher));
 
         PageResult<CourseResource> page = controller.listResources(100L, "PDF", "Guide", 1, 10).getData();
         assertThat(page.getRecords()).containsExactly(active);
@@ -768,7 +787,9 @@ class ControllerBranchCoverageTest {
         register.teacherNo = "kbt";
         register.department = "Software";
         register.title = "Professor";
-        assertThat(controller.register(register).getData()).containsEntry("token", "kb-user-77");
+        var kbCreated = controller.register(register).getData();
+        assertThat(kbCreated.get("token").toString()).hasSize(43);
+        assertThatThrownBy(() -> controller.me("Bearer kb-user-77")).isInstanceOf(BusinessException.class);
 
         assertThatThrownBy(() -> {
             KbUserController.RegisterRequest bad = new KbUserController.RegisterRequest();
@@ -800,7 +821,7 @@ class ControllerBranchCoverageTest {
         update.school = "NEU";
         update.department = "Computer";
         update.title = "Dean";
-        assertThat(controller.updateProfile("Bearer kb-user-77", update).getData())
+        assertThat(controller.updateProfile("Bearer "+kbCreated.get("token"), update).getData())
                 .containsEntry("realName", "Updated").containsEntry("email", "updated@example.com");
         assertThat(profile.getDepartment()).isEqualTo("Computer");
         assertThat(profile.getTitle()).isEqualTo("Dean");

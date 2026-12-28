@@ -7,7 +7,10 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "question_knowledge")
+@Table(name = "question_knowledge",
+        uniqueConstraints = @jakarta.persistence.UniqueConstraint(name = "uk_question_knowledge",
+                columnNames = {"question_id", "node_id"}),
+        indexes = @jakarta.persistence.Index(name = "ix_qk_node_question", columnList = "node_id,question_id"))
 public class QuestionKnowledge {
 
     @jakarta.persistence.Id

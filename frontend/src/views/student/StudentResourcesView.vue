@@ -1,19 +1,22 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { showStudentFileName } from '../../utils/studentFileLabel'
+import StudyPlayer from '../../components/video/StudyPlayer.vue'
+import {useRoute} from 'vue-router'
+import { studentScope } from '../../stores/studentClass'
+import { computed, onMounted, ref } from 'vue'
 import {
   Collection,
+  FolderOpened,
   Download,
   Files,
-  FolderOpened,
   Loading as LoadingIcon,
   Reading,
   Search,
   Document,
   VideoPlay
 } from '@element-plus/icons-vue'
-import { createVideoLog, getResourcePreview, getResources } from '../../api/resources'
+import { getResourcePreview, getResources } from '../../api/resources'
 import type { CourseResource as ApiResource, ResourcePreview } from '../../api/resources'
-import { useUserStore } from '../../stores/user'
 
 type ResourceType = 'all' | 'ppt' | 'doc' | 'code' | 'video'
 
@@ -35,9 +38,7 @@ interface DisplayResource {
   previewStatus: string
 }
 
-const userStore = useUserStore()
 const activeType = ref<ResourceType>('all')
-const activeCourse = ref('全部课程')
 const searchText = ref('')
 const loading = ref(true)
 const resources = ref<DisplayResource[]>([])
@@ -50,7 +51,6 @@ const typeFilters = [
   { label: '视频资源', value: 'video' },
 ] as const
 
-const courses = ref<string[]>(['全部课程'])
 
 const resourceTypeMap: Record<string, Exclude<ResourceType, 'all'>> = {
   PPT: 'ppt',
@@ -112,10 +112,8 @@ function mapResource(r: ApiResource): DisplayResource {
 async function fetchResources() {
   loading.value = true
   try {
-    const res = await getResources({ pageSize: 100 })
+    const res = await getResources({ classId: studentScope.classId, pageSize: 100 })
     resources.value = res.data.records.map(mapResource)
-    const courseSet = new Set(resources.value.map((r) => r.course))
-    courses.value = ['全部课程', ...courseSet]
   } catch {
     // handled by interceptor
   } finally {
@@ -134,13 +132,12 @@ const filteredResources = computed(() => {
   const keyword = searchText.value.trim()
   return resources.value.filter((resource) => {
     const matchesType = activeType.value === 'all' || resource.type === activeType.value
-    const matchesCourse = activeCourse.value === '全部课程' || resource.course === activeCourse.value
     const matchesSearch =
       keyword === '' ||
       resource.title.includes(keyword) ||
       resource.course.includes(keyword) ||
       resource.description.includes(keyword)
-    return matchesType && matchesCourse && matchesSearch
+    return matchesType && matchesSearch
   })
 })
 
@@ -237,64 +234,6 @@ function openDocumentPreview(resource: DisplayResource) {
 }
 const videoDialogVisible = ref(false)
 const activeVideoResource = ref<DisplayResource | null>(null)
-const videoElementRef = ref<HTMLVideoElement | null>(null)
-const videoSessionId = ref(`resource-${Date.now()}-${Math.random().toString(16).slice(2)}`)
-const lastVideoSecond = ref(0)
-const lastFlushAt = ref(0)
-const seekingFromSecond = ref<number | null>(null)
-
-function currentStudentId() {
-  const id = userStore.state.user?.id
-  return typeof id === 'number' ? id : Number(id || 0)
-}
-
-async function flushVideoLog(actionType: string, endSecond?: number) {
-  const resource = activeVideoResource.value
-  const video = videoElementRef.value
-  const studentId = currentStudentId()
-  if (!resource || !video || !studentId) return
-  const current = Math.max(0, Math.floor(endSecond ?? (video.currentTime || 0)))
-  const start = actionType === 'SEEK' ? current : Math.max(0, Math.floor(lastVideoSecond.value))
-  const end = Math.max(start, current)
-  const watchedSeconds = actionType === 'SEEK' ? 0 : Math.max(0, end - start)
-  if (watchedSeconds === 0 && !['SEEK', 'END'].includes(actionType)) return
-  lastVideoSecond.value = current
-  lastFlushAt.value = Date.now()
-  try {
-    await createVideoLog({
-      resourceId: resource.id,
-      studentId,
-      playStartSecond: start,
-      playEndSecond: end,
-      watchedSeconds,
-      actionType,
-      clientSessionId: videoSessionId.value,
-    })
-  } catch {
-    // 观看日志不打断学生播放。
-  }
-}
-
-async function flushVideoSeekLog(actionType: 'SEEK' | 'REPLAY', startSecond: number, endSecond: number, currentSecond: number) {
-  const resource = activeVideoResource.value
-  const studentId = currentStudentId()
-  if (!resource || !studentId) return
-  lastVideoSecond.value = Math.max(0, Math.floor(currentSecond))
-  lastFlushAt.value = Date.now()
-  try {
-    await createVideoLog({
-      resourceId: resource.id,
-      studentId,
-      playStartSecond: Math.max(0, Math.floor(startSecond)),
-      playEndSecond: Math.max(0, Math.floor(endSecond)),
-      watchedSeconds: 0,
-      actionType,
-      clientSessionId: videoSessionId.value,
-    })
-  } catch {
-    // 观看日志不打断学生播放。
-  }
-}
 function openResource(resource: DisplayResource) {
   if (resource.type !== 'video') {
     openDocumentPreview(resource)
@@ -302,81 +241,22 @@ function openResource(resource: DisplayResource) {
   }
   if (!resource.fileUrl) return
   activeVideoResource.value = resource
-  videoSessionId.value = `resource-${resource.id}-${Date.now()}-${Math.random().toString(16).slice(2)}`
-  lastVideoSecond.value = 0
-  lastFlushAt.value = 0
-  seekingFromSecond.value = null
   videoDialogVisible.value = true
-  nextTick(() => {
-    const video = videoElementRef.value
-    if (video) video.currentTime = 0
-  })
 }
-
-function handleVideoPlay() {
-  const video = videoElementRef.value
-  if (!video) return
-  lastVideoSecond.value = Math.floor(video.currentTime || 0)
-  lastFlushAt.value = Date.now()
-}
-
-function handleVideoTimeUpdate() {
-  const video = videoElementRef.value
-  if (!video || Date.now() - lastFlushAt.value < 10000) return
-  void flushVideoLog('PLAY')
-}
-
-function handleVideoSeeking() {
-  const video = videoElementRef.value
-  if (!video) return
-  seekingFromSecond.value = Math.floor(lastVideoSecond.value || video.currentTime || 0)
-}
-
-function handleVideoSeeked() {
-  const video = videoElementRef.value
-  if (!video) return
-  const nextSecond = Math.floor(video.currentTime || 0)
-  const fromSecond = seekingFromSecond.value
-  if (fromSecond != null && Math.abs(nextSecond - fromSecond) > 2) {
-    if (nextSecond > fromSecond) {
-      void flushVideoSeekLog('SEEK', fromSecond, nextSecond, nextSecond)
-    } else {
-      void flushVideoSeekLog('REPLAY', nextSecond, fromSecond, nextSecond)
-    }
-  } else {
-    lastVideoSecond.value = nextSecond
-  }
-  seekingFromSecond.value = null
-}
-
-function handleVideoPause() {
-  void flushVideoLog('PAUSE')
-}
-
-function handleVideoEnded() {
-  void flushVideoLog('END')
-}
-
-function handleVideoDialogClosed() {
-  void flushVideoLog('PAUSE')
-  activeVideoResource.value = null
-}
-
-onUnmounted(() => {
-  void flushVideoLog('PAUSE')
+function handleVideoDialogClosed(){activeVideoResource.value=null}
+const route=useRoute()
+onMounted(async()=>{
+  await fetchResources()
+  const target=resources.value.find(r=>r.id===Number(route.query.resourceId))
+  if(target)openResource(target)
 })
-onMounted(fetchResources)
 </script>
 
 <template>
   <section class="wenshu-resource-container">
     
     <header class="resource-dashboard">
-      <div class="dashboard-intro">
-        <h1 class="page-title">课程资源库</h1>
-        <p class="page-desc">获取教师上传的最新课件、实验文档与拓展学习视频。</p>
-      </div>
-
+      <h1 class="page-title">资源学习</h1>
       <div class="stats-grid">
         <div class="stat-card">
           <div class="stat-icon primary-light"><el-icon><FolderOpened /></el-icon></div>
@@ -409,7 +289,7 @@ onMounted(fetchResources)
         </button>
       </div>
 
-      <el-input v-model="searchText" class="capsule-search" placeholder="搜索资料名称、课程或章节" clearable>
+      <el-input v-model="searchText" class="capsule-search" placeholder="搜索资料名称或章节" clearable>
         <template #prefix>
           <el-icon><Search /></el-icon>
         </template>
@@ -439,16 +319,12 @@ onMounted(fetchResources)
               <span class="type-badge">{{ resourceTypeMeta[resource.type].label }}</span>
             </div>
             
-            <p class="resource-desc">{{ resource.description }}</p>
+            <p v-if="showStudentFileName(resource.fileName, resource.title)" class="resource-desc">{{ resource.fileName }}</p>
             
             <div class="resource-meta-row">
-              <span class="meta-item">{{ resource.course }}</span>
-              <span v-if="resource.chapter" class="divider">/</span>
               <span v-if="resource.chapter" class="meta-item">{{ resource.chapter }}</span>
-              <span class="divider">/</span>
-              <span class="meta-item"><el-icon><Document /></el-icon> {{ resource.size }}</span>
-              <span class="divider">/</span>
-              <span class="meta-item">{{ resource.uploadTime }} 更新</span>
+              <span v-if="resource.size" class="meta-item"><el-icon><Document /></el-icon> {{ resource.size }}</span>
+              <span v-if="resource.uploadTime" class="meta-item">{{ resource.uploadTime }} 更新</span>
             </div>
           </div>
 
@@ -464,31 +340,15 @@ onMounted(fetchResources)
         </article>
 
           <div v-if="filteredResources.length === 0" class="empty-state">
-            <img src="https://api.dicebear.com/7.x/shapes/svg?seed=emptyFile&backgroundColor=f4f6f9" alt="Empty" class="empty-img"/>
+            <el-empty :image-size="70" description=" " aria-hidden="true" />
             <h3 class="empty-title">没有找到相关资料</h3>
-            <p class="empty-desc">换个关键词或取消类型筛选试试看。</p>
+
           </div>
         </template>
       </main>
 
       <aside class="resource-sidebar">
         
-        <section class="modern-card side-panel">
-          <h3 class="panel-heading">课程筛选</h3>
-          <div class="course-pill-list">
-            <button
-              v-for="course in courses"
-              :key="course"
-              type="button"
-              class="course-pill"
-              :class="{ 'is-active': activeCourse === course }"
-              @click="activeCourse = course"
-            >
-              {{ course }}
-            </button>
-          </div>
-        </section>
-
         <section class="modern-card side-panel">
           <h3 class="panel-heading">最近上传</h3>
           <div class="latest-timeline">
@@ -498,7 +358,7 @@ onMounted(fetchResources)
               </div>
               <div class="latest-info">
                 <strong>{{ resource.title }}</strong>
-                <p>{{ resource.uploadTime.split(' ')[0] }} · {{ resource.course }}</p>
+                <p>{{ resource.uploadTime.split(' ')[0] }}</p>
               </div>
             </div>
           </div>
@@ -528,7 +388,7 @@ onMounted(fetchResources)
         />
         <div v-else-if="documentPreviewLoading" class="student-doc-placeholder">
           <el-icon><Document /></el-icon>
-          <strong>{{ activeDocumentResource.fileName }}</strong>
+          <strong>{{ showStudentFileName(activeDocumentResource.fileName) ? activeDocumentResource.fileName : activeDocumentResource.title }}</strong>
           <span>正在生成 Office 在线预览</span>
         </div>
         <div v-else-if="canRenderDocumentOfficePreview" class="student-office-preview">
@@ -548,7 +408,7 @@ onMounted(fetchResources)
         </div>
         <div v-else class="student-doc-placeholder">
           <el-icon><Document /></el-icon>
-          <strong>{{ activeDocumentResource.fileName }}</strong>
+          <strong>{{ showStudentFileName(activeDocumentResource.fileName) ? activeDocumentResource.fileName : activeDocumentResource.title }}</strong>
           <span>{{ documentPreviewMessage }}</span>
         </div>
       </section>
@@ -565,23 +425,10 @@ onMounted(fetchResources)
       @closed="handleVideoDialogClosed"
     >
       <div v-if="activeVideoResource" class="video-learning-panel">
-        <video
-          ref="videoElementRef"
-          class="learning-video"
-          :src="activeVideoResource.fileUrl"
-          controls
-          playsinline
-          preload="metadata"
-          @play="handleVideoPlay"
-          @timeupdate="handleVideoTimeUpdate"
-          @seeking="handleVideoSeeking"
-          @seeked="handleVideoSeeked"
-          @pause="handleVideoPause"
-          @ended="handleVideoEnded"
-        />
+        <StudyPlayer v-if="videoDialogVisible" :class-id="studentScope.classId" :asset="'RESOURCE:'+activeVideoResource.id" />
         <div class="video-learning-meta">
           <span>{{ activeVideoResource.course }}</span>
-          <span>{{ activeVideoResource.fileName }}</span>
+          <span v-if="showStudentFileName(activeVideoResource.fileName, activeVideoResource.title)">{{ activeVideoResource.fileName }}</span>
         </div>
       </div>
     </el-dialog>
@@ -591,17 +438,17 @@ onMounted(fetchResources)
 <style scoped>
 /* =========== 核心设计系统变量 (全站绝对统一) =========== */
 .wenshu-resource-container {
-  --primary-color: #1A62FF;
-  --primary-hover: #0D50E6;
-  --success-color: #00C48C;
+  --primary-color: var(--el-color-primary);
+  --primary-hover: var(--el-color-primary-dark-2);
+  --success-color: #078661;
   --warning-color: #FF7D00;
   --purple-color: #7B61FF;
-  --text-main: #1D2129;
-  --text-regular: #4E5969;
-  --text-secondary: #86909C;
-  --border-light: #F2F3F5;
+  --text-main: #1d2129;
+  --text-regular: #4e5969;
+  --text-secondary: #637083;
+  --border-light: #edf0f5;
   --bg-white: #FFFFFF;
-  --card-shadow: 0 4px 20px rgba(0, 0, 0, 0.03);
+  --card-shadow: 0 4px 18px rgb(25 40 74 / 4%);
   --card-hover-shadow: 0 10px 30px rgba(0, 0, 0, 0.06);
 
   flex: 1;
@@ -611,44 +458,47 @@ onMounted(fetchResources)
   height: 100%;
 }
 
-/* =========== 1. 顶部数据看板区 =========== */
 .resource-dashboard {
-  background: var(--bg-white);
-  border-radius: 20px;
-  padding: 24px 32px;
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  box-shadow: var(--card-shadow);
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  flex-shrink: 0;
+  background: var(--bg-white);
   border: 1px solid var(--border-light);
-  gap: 24px;
+  border-radius: 20px;
+  padding: 18px 24px;
+  box-shadow: var(--card-shadow);
 }
-
-.dashboard-intro { flex: 1; }
-.page-title { margin: 0 0 8px 0; font-size: 22px; font-weight: 700; color: var(--text-main); }
-.page-desc { margin: 0; font-size: 14px; color: var(--text-secondary); line-height: 1.5; }
-
-.stats-grid { display: flex; gap: 16px; }
+.page-title {
+  margin: 0 auto 0 0;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+.stats-grid { display: flex; flex-wrap: wrap; gap: 12px; }
 .stat-card {
-  display: flex; align-items: center; gap: 12px;
-  padding: 16px 20px; background: #F7F8FA; border-radius: 16px;
-  min-width: 130px; border: 1px solid transparent; transition: 0.3s;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 126px;
+  padding: 10px 16px;
+  background: #f7f8fa;
+  border-radius: 14px;
 }
-.stat-card:hover {
-  background: var(--bg-white); border-color: #E5E6EB; box-shadow: 0 4px 12px rgba(0,0,0,0.03);
-}
-
 .stat-icon {
-  width: 40px; height: 40px; border-radius: 12px;
-  display: flex; align-items: center; justify-content: center; font-size: 20px;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  font-size: 20px;
 }
-.primary-light { background: #F0F4FF; color: var(--primary-color); }
-.blue-light { background: #E8F4FF; color: #0E73FF; }
-.warning-light { background: #FFF7E8; color: var(--warning-color); }
-
-.stat-info { display: flex; flex-direction: column; }
-.stat-val { font-size: 24px; font-weight: 800; color: var(--text-main); line-height: 1; margin-bottom: 4px; }
-.stat-lbl { font-size: 12px; color: var(--text-secondary); }
+.primary-light { background: #edf2ff; color: var(--primary-color); }
+.blue-light { background: #e5f3ff; color: #166ee9; }
+.stat-info { display: flex; flex-direction: column; gap: 3px; }
+.stat-val { color: var(--text-main); font-size: 22px; font-weight: 700; line-height: 1.1; }
+.stat-lbl { color: var(--text-secondary); font-size: 13px; }
 
 /* =========== 2. 工具栏 =========== */
 .resource-toolbar {
@@ -659,7 +509,7 @@ onMounted(fetchResources)
 }
 
 .segmented-control {
-  display: flex; background: #F2F3F5; padding: 4px; border-radius: 14px; overflow-x: auto;
+  display: flex; background: #f0f2f6; padding: 4px; border-radius: 14px; overflow-x: auto;
 }
 .segment-btn {
   border: none; background: transparent; padding: 8px 20px; border-radius: 10px;
@@ -674,11 +524,11 @@ onMounted(fetchResources)
 
 .capsule-search { width: 280px; }
 .capsule-search :deep(.el-input__wrapper) {
-  border-radius: 20px; background-color: var(--bg-white); box-shadow: none;
+  border-radius: 10px; background-color: var(--bg-white); box-shadow: none;
   border: 1px solid var(--border-light); height: 40px; padding: 0 16px; transition: 0.3s;
 }
 .capsule-search :deep(.el-input__wrapper.is-focus) {
-  border-color: var(--primary-color); box-shadow: 0 0 0 3px rgba(26, 98, 255, 0.1);
+  border-color: var(--primary-color); box-shadow: 0 0 0 3px rgba(59, 108, 255, 0.1);
 }
 
 /* =========== 3. 主体内容布局 =========== */
@@ -713,10 +563,10 @@ onMounted(fetchResources)
   width: 56px; height: 56px; border-radius: 14px;
   display: flex; align-items: center; justify-content: center; flex-shrink: 0;
 }
-.bg-blue { background: linear-gradient(135deg, #F0F4FF, #D6E4FF); color: var(--primary-color); }
-.bg-green { background: linear-gradient(135deg, #E6FFF7, #A3FFE0); color: var(--success-color); }
-.bg-purple { background: linear-gradient(135deg, #F6F3FF, #E8E3FF); color: var(--purple-color); }
-.bg-orange { background: linear-gradient(135deg, #FFF7E8, #FFE6C2); color: var(--warning-color); }
+.bg-blue { background: #f0f4ff; color: var(--primary-color); }
+.bg-green { background: #E6FFF7; color: var(--success-color); }
+.bg-purple { background: #F6F3FF; color: var(--purple-color); }
+.bg-orange { background: #FFF7E8; color: var(--warning-color); }
 
 /* 中间内容 */
 .resource-main-content { flex: 1; display: flex; flex-direction: column; justify-content: center; }
@@ -724,21 +574,21 @@ onMounted(fetchResources)
 .resource-title-row { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
 .resource-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 400px; }
 
-.type-badge { font-size: 11px; padding: 2px 8px; border-radius: 6px; font-weight: 600; background: #F2F3F5; color: var(--text-regular); }
+.type-badge { font-size: 13px; padding: 2px 8px; border-radius: 6px; font-weight: 600; background: #f0f2f6; color: var(--text-regular); }
 .resource-desc { margin: 0 0 10px 0; font-size: 13px; color: var(--text-regular); line-height: 1.5; }
 
 .resource-meta-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); }
-.resource-meta-row .divider { color: #E5E6EB; }
+.resource-meta-row .meta-item + .meta-item { padding-left: 10px; border-left: 1px solid var(--border-light); }
 .meta-item { display: flex; align-items: center; gap: 4px; }
 
 /* 右侧操作 */
 .resource-action-area { display: flex; align-items: center; gap: 24px; flex-shrink: 0; }
 .teacher-info { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
-.teacher-info span { font-size: 11px; color: var(--text-secondary); }
+.teacher-info span { font-size: 13px; color: var(--text-secondary); }
 .teacher-info strong { font-size: 14px; color: var(--text-main); font-weight: 600; }
 
 .action-btn.ghost {
-  background: #F0F4FF; color: var(--primary-color); border: none;
+  background: #f0f4ff; color: var(--primary-color); border: none;
   padding: 10px 18px; border-radius: 10px; font-size: 13px; font-weight: 600;
   cursor: pointer; display: flex; align-items: center; gap: 6px; transition: 0.3s;
 }
@@ -766,11 +616,10 @@ onMounted(fetchResources)
 /* 空状态 */
 .empty-state {
   flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  background: var(--bg-white); border-radius: 20px; min-height: 260px; border: 1px solid var(--border-light);
+  background: var(--bg-white); border-radius: 10px; min-height: 260px; border: 1px solid var(--border-light);
 }
-.empty-img { width: 100px; height: 100px; margin-bottom: 12px; opacity: 0.8; }
+.el-empty { padding: 0; --el-empty-description-margin-top: 0; }
 .empty-title { margin: 0 0 8px 0; font-size: 16px; color: var(--text-main); }
-.empty-desc { margin: 0; font-size: 13px; color: var(--text-secondary); }
 
 /* =========== 4. 右侧边栏 =========== */
 .resource-sidebar {
@@ -794,7 +643,7 @@ onMounted(fetchResources)
   cursor: pointer; transition: 0.25s; text-align: left; flex-grow: 1;
 }
 .course-pill:hover { background: var(--bg-white); border-color: #DCE5FF; color: var(--primary-color); }
-.course-pill.is-active { background: #F0F4FF; color: var(--primary-color); border-color: transparent; font-weight: 600; }
+.course-pill.is-active { background: #f0f4ff; color: var(--primary-color); border-color: transparent; font-weight: 600; }
 
 /* 最近上传时间线 */
 .latest-timeline { display: flex; flex-direction: column; gap: 16px; }
@@ -806,9 +655,16 @@ onMounted(fetchResources)
 }
 .latest-info { display: flex; flex-direction: column; gap: 4px; }
 .latest-info strong { font-size: 13px; color: var(--text-main); line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.latest-info p { margin: 0; font-size: 11px; color: var(--text-secondary); }
+.latest-info p { margin: 0; font-size: 13px; color: var(--text-secondary); }
 
 /* =========== 响应式 =========== */
+@media (max-width: 1120px), (max-height: 720px) {
+  .resource-dashboard { padding: 14px 18px; }
+  .stats-grid { gap: 8px; }
+  .stat-card { min-width: 0; padding: 6px 10px; gap: 8px; }
+  .stat-icon { width: 32px; height: 32px; font-size: 18px; }
+  .stat-val { font-size: 18px; }
+}
 @media (max-width: 1024px) {
   .resource-content-layout { grid-template-columns: 1fr; }
   .resource-sidebar { flex-direction: row; flex-wrap: wrap; }
@@ -816,8 +672,8 @@ onMounted(fetchResources)
 }
 
 @media (max-width: 768px) {
-  .resource-dashboard { flex-direction: column; align-items: stretch; gap: 16px; }
-  .stats-grid { overflow-x: auto; }
+  .stat-info { flex-direction: row-reverse; align-items: center; gap: 6px; }
+  .stat-icon { display: none; }
   .resource-toolbar { flex-direction: column; align-items: stretch; }
   .capsule-search { width: 100%; }
   .segmented-control { overflow-x: auto; }

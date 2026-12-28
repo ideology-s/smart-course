@@ -8,11 +8,14 @@ export interface KpiCard {
 }
 
 export interface RecentTask {
+  id:number
+  className:string
+  semester:string
   title: string
   status: string
   deadline: string
   submitted: number
-  rate: number
+  rate: number | null
   total?: number
 }
 
@@ -20,9 +23,9 @@ export interface DashboardOverview {
   kpiCards: KpiCard[]
   recentTasks: RecentTask[]
   todoCount: number
-  warningCount: number
+  readyCount: number
 }
 
-export function getDashboardOverview() {
-  return request.get<any, { code: number; data: DashboardOverview }>('/api/teacher/dashboard/overview')
+export function getDashboardOverview(params?: {classId?: number; semester?: string}) {
+  return request.get<any, { code: number; data: DashboardOverview }>('/api/teacher/dashboard/overview', ...(params ? [{params}] : []))
 }

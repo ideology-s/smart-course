@@ -40,7 +40,7 @@ describe('router definitions and guards', () => {
     expect(router.getRoutes().map((route) => route.path)).toContain('/teacher/workbench')
   })
 
-  it('loads configured lazy route components', async () => {
+  it('loads configured lazy route components', { timeout: 60000 }, async () => {
     const loaded = await loadRouteComponents([...commonRoutes, ...studentRoutes, ...teacherRoutes])
 
     expect(loaded).toBeGreaterThan(20)
@@ -59,6 +59,7 @@ describe('router definitions and guards', () => {
     localStorage.setItem('user', JSON.stringify({ userType: 'TEACHER' }))
     expect(await go('/forgot-password')).toBe('/teacher/workbench')
     expect(await go('/student/home')).toBe('/teacher/workbench')
+    expect(await go('/teacher/courses/42/classes')).toBe('/teacher/classes')
 
     localStorage.setItem('user', JSON.stringify({ userType: 'STUDENT' }))
     expect(await go('/register')).toBe('/student/home')

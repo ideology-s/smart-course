@@ -1,6 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { showStudentFileName } from '../../utils/studentFileLabel'
+import StudyPlayer from '../../components/video/StudyPlayer.vue'
+import { useUserStore } from '../../stores/user'
+import { studentScope } from '../../stores/studentClass'
+import { computed, onMounted, ref } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
   ArrowLeft,
@@ -11,7 +15,7 @@ import {
   UploadFilled,
 } from '@element-plus/icons-vue'
 import { getTaskDetail, listTaskSubmissions, submitTask, type TaskSubmission } from '../../api/tasks'
-import { createVideoLog, getResourceDetail, getResourcePreview, uploadFile, type CourseResource, type ResourcePreview } from '../../api/resources'
+import { getResourceDetail, getResourcePreview, uploadFile, type CourseResource, type ResourcePreview } from '../../api/resources'
 import { getStudentTasks, type StudentTaskSummary } from '../../api/student'
 import type { LearningTask } from '../../api/tasks'
 
@@ -20,7 +24,6 @@ type TaskStatus = 'pending' | 'progress' | 'submitted' | 'done' | 'overdue'
 interface DisplayTask {
   id: number
   title: string
-  course: string
   taskType: string
   status: TaskStatus
   deadline: string
@@ -35,6 +38,7 @@ interface DisplayTask {
 }
 
 const route = useRoute()
+const router = useRouter()
 const loading = ref(true)
 const task = ref<LearningTask | null>(null)
 const studentTask = ref<StudentTaskSummary | null>(null)
@@ -45,11 +49,6 @@ const uploadInputRef = ref<HTMLInputElement | null>(null)
 const uploadingFile = ref(false)
 const uploadedFile = ref<{ fileUrl: string; fileName: string; fileSize: number; mimeType: string } | null>(null)
 const linkedResources = ref<CourseResource[]>([])
-const taskVideoElementRef = ref<HTMLVideoElement | null>(null)
-const taskVideoSessionId = ref('')
-const taskVideoLastSecond = ref(0)
-const taskVideoLastFlushAt = ref(0)
-const taskVideoSeekingFromSecond = ref<number | null>(null)
 
 const taskTypeLabels: Record<string, string> = {
   HOMEWORK: '作业',
@@ -70,15 +69,19 @@ async function fetchTask() {
   if (!id) return
   loading.value = true
   try {
+    const taskRes = await getStudentTasks(studentScope.classId)
+    studentTask.value = taskRes.data.find(item => item.id === id) ?? null
+    if (studentTask.value?.taskType === 'EXAM') {
+      await router.replace('/student/tasks/' + id + '/quiz')
+      return
+    }
     const res = await getTaskDetail(id)
+    if (Number(res.data.classId) !== studentScope.classId) {
+      await router.replace('/student/tasks')
+      return
+    }
     task.value = res.data
     await loadTaskResources(res.data)
-    try {
-      const taskRes = await getStudentTasks()
-      studentTask.value = (taskRes.data || []).find((item) => item.id === id) || null
-    } catch {
-      studentTask.value = null
-    }
     await loadCurrentSubmission(id)
   } catch {
     // handled by interceptor
@@ -95,20 +98,15 @@ async function loadCurrentSubmission(taskId: number) {
   }
   try {
     const res = await listTaskSubmissions(taskId)
-    const list = Array.isArray(res.data) ? res.data : []
-    currentSubmission.value =
-      list.find((item) => Number(item.studentId) === studentId) || null
+    currentSubmission.value = res.data?.[0] || null
   } catch {
     currentSubmission.value = null
   }
 }
 
-const isSubmissionLocked = computed(
-  () =>
-    currentTask.value?.status === 'submitted' ||
-    currentTask.value?.status === 'done' ||
-    currentTask.value?.status === 'overdue',
-)
+const editingSubmission = ref(false)
+const canResubmit = computed(() => taskMode.value==='homework' && task.value?.status==='PUBLISHED' &&
+  (!task.value.deadlineAt || new Date(task.value.deadlineAt).getTime()>=Date.now() || task.value.allowLateSubmit))
 
 const currentTask = computed<DisplayTask | null>(() => {
   if (!task.value) return null
@@ -133,13 +131,10 @@ const currentTask = computed<DisplayTask | null>(() => {
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean)
-  const courseInfo = studentTask.value?.courseInfo || {}
-  const courseName = String(courseInfo.courseName || studentTask.value?.className || taskTypeLabels[t.taskType] || '课程任务')
 
   return {
     id: t.id,
     title: t.taskTitle,
-    course: courseName,
     taskType: t.taskType,
     status,
     deadline: t.deadlineAt ? t.deadlineAt.replace('T', ' ').substring(0, 16) : '无截止日期',
@@ -164,20 +159,23 @@ const taskMode = computed(() => {
 const sideTitle = computed(() => {
   if (taskMode.value === 'checkin') return '签到确认'
   if (taskMode.value === 'reading') return '阅读完成'
-  if (taskMode.value === 'video') return '观看完成'
+  if (taskMode.value === 'video') return '视频学习'
   if (taskMode.value === 'exam') return '测验入口'
   return '提交作业'
 })
 
 const primaryActionLabel = computed(() => {
   if (submitting.value) return '提交中...'
+  if (editingSubmission.value) return '确认重新提交'
   if (taskMode.value === 'checkin') return '确认签到'
   if (taskMode.value === 'reading') return '确认已读'
   if (taskMode.value === 'video') return '确认已观看'
   return currentTask.value ? statusMeta[currentTask.value.status].action : '提交'
 })
 
-const firstVideoResource = computed(() => linkedResources.value.find((resource) => resource.resourceType === 'VIDEO'))
+const selectedVideo = ref<number>()
+const taskVideos = computed(() => linkedResources.value.filter(resource => resource.resourceType === 'VIDEO'))
+const currentVideo = computed(() => taskVideos.value.find(v => v.id === selectedVideo.value) ?? taskVideos.value[0])
 const resourcePreviewVisible = ref(false)
 const activePreviewResource = ref<CourseResource | null>(null)
 const resourcePreviewLoading = ref(false)
@@ -271,14 +269,12 @@ async function loadTaskResources(taskData: LearningTask) {
   const ids = parseTaskResourceIds(taskData.resourceIdsJson)
   if (!ids.length) {
     linkedResources.value = []
-    resetTaskVideoTracking()
     return
   }
   const results = await Promise.allSettled(ids.map((id) => getResourceDetail(id)))
   linkedResources.value = results
     .filter((result): result is PromiseFulfilledResult<{ code: number; data: CourseResource }> => result.status === 'fulfilled')
     .map((result) => result.value.data)
-  resetTaskVideoTracking()
 }
 
 function resolveResourceUrl(url?: string) {
@@ -286,7 +282,7 @@ function resolveResourceUrl(url?: string) {
   if (/^(blob:|data:|https?:\/\/)/i.test(url)) return url
   const normalizedUrl = url.startsWith('/') ? url : `/${url}`
   const apiBase = import.meta.env.VITE_API_BASE_URL || ''
-  const uploadBase = apiBase || 'http://127.0.0.1:8080'
+  const uploadBase = apiBase || ''
   if (normalizedUrl.startsWith('/uploads/')) return `${uploadBase.replace(/\/$/, '')}${normalizedUrl}`
   return apiBase ? `${apiBase.replace(/\/$/, '')}${normalizedUrl}` : normalizedUrl
 }
@@ -327,122 +323,12 @@ const statusMeta = {
 }
 
 const isSubmitDisabled = computed(() =>
-  submitting.value || currentTask.value?.status === 'submitted' || currentTask.value?.status === 'done'
+  submitting.value || uploadingFile.value || (!editingSubmission.value && (currentTask.value?.status === 'submitted' || currentTask.value?.status === 'done'))
 )
 
 function getCurrentStudentId() {
-  const rawUser = localStorage.getItem('user')
-  if (!rawUser) return 0
-  try {
-    const user = JSON.parse(rawUser)
-    return Number(user.id || user.userId || 0)
-  } catch {
-    return 0
-  }
+  return useUserStore().state.user?.id
 }
-
-function resetTaskVideoTracking() {
-  const resource = firstVideoResource.value
-  taskVideoSessionId.value = resource ? `task-resource-${resource.id}-${Date.now()}-${Math.random().toString(16).slice(2)}` : ''
-  taskVideoLastSecond.value = 0
-  taskVideoLastFlushAt.value = 0
-  taskVideoSeekingFromSecond.value = null
-}
-
-async function flushTaskVideoLog(actionType: string, endSecond?: number) {
-  const resource = firstVideoResource.value
-  const video = taskVideoElementRef.value
-  const studentId = getCurrentStudentId()
-  if (!resource || !video || !studentId) return
-  if (!taskVideoSessionId.value) resetTaskVideoTracking()
-  const current = Math.max(0, Math.floor(endSecond ?? (video.currentTime || 0)))
-  const start = actionType === 'SEEK' ? current : Math.max(0, Math.floor(taskVideoLastSecond.value))
-  const end = Math.max(start, current)
-  const watchedSeconds = actionType === 'SEEK' ? 0 : Math.max(0, end - start)
-  if (watchedSeconds === 0 && !['SEEK', 'END'].includes(actionType)) return
-  taskVideoLastSecond.value = current
-  taskVideoLastFlushAt.value = Date.now()
-  try {
-    await createVideoLog({
-      resourceId: resource.id,
-      studentId,
-      playStartSecond: start,
-      playEndSecond: end,
-      watchedSeconds,
-      actionType,
-      clientSessionId: taskVideoSessionId.value,
-    })
-  } catch {
-    // 学习追踪失败不影响学生继续完成任务。
-  }
-}
-
-async function flushTaskVideoSeekLog(actionType: 'SEEK' | 'REPLAY', startSecond: number, endSecond: number, currentSecond: number) {
-  const resource = firstVideoResource.value
-  const studentId = getCurrentStudentId()
-  if (!resource || !studentId) return
-  if (!taskVideoSessionId.value) resetTaskVideoTracking()
-  taskVideoLastSecond.value = Math.max(0, Math.floor(currentSecond))
-  taskVideoLastFlushAt.value = Date.now()
-  try {
-    await createVideoLog({
-      resourceId: resource.id,
-      studentId,
-      playStartSecond: Math.max(0, Math.floor(startSecond)),
-      playEndSecond: Math.max(0, Math.floor(endSecond)),
-      watchedSeconds: 0,
-      actionType,
-      clientSessionId: taskVideoSessionId.value,
-    })
-  } catch {
-    // 学习追踪失败不影响学生继续完成任务。
-  }
-}
-function handleTaskVideoPlay() {
-  const video = taskVideoElementRef.value
-  if (!video) return
-  if (!taskVideoSessionId.value) resetTaskVideoTracking()
-  taskVideoLastSecond.value = Math.floor(video.currentTime || 0)
-  taskVideoLastFlushAt.value = Date.now()
-}
-
-function handleTaskVideoTimeUpdate() {
-  const video = taskVideoElementRef.value
-  if (!video || Date.now() - taskVideoLastFlushAt.value < 10000) return
-  void flushTaskVideoLog('PLAY')
-}
-
-function handleTaskVideoSeeking() {
-  const video = taskVideoElementRef.value
-  if (!video) return
-  taskVideoSeekingFromSecond.value = Math.floor(taskVideoLastSecond.value || video.currentTime || 0)
-}
-
-function handleTaskVideoSeeked() {
-  const video = taskVideoElementRef.value
-  if (!video) return
-  const nextSecond = Math.floor(video.currentTime || 0)
-  const fromSecond = taskVideoSeekingFromSecond.value
-  if (fromSecond != null && Math.abs(nextSecond - fromSecond) > 2) {
-    if (nextSecond > fromSecond) {
-      void flushTaskVideoSeekLog('SEEK', fromSecond, nextSecond, nextSecond)
-    } else {
-      void flushTaskVideoSeekLog('REPLAY', nextSecond, fromSecond, nextSecond)
-    }
-  } else {
-    taskVideoLastSecond.value = nextSecond
-  }
-  taskVideoSeekingFromSecond.value = null
-}
-
-function handleTaskVideoPause() {
-  void flushTaskVideoLog('PAUSE')
-}
-
-function handleTaskVideoEnded() {
-  void flushTaskVideoLog('END')
-}
-
 
 function formatFileSize(bytes: number) {
   if (!bytes) return ''
@@ -485,13 +371,15 @@ function formatSubmittedTime(value: string) {
 }
 
 function enableResubmit() {
-  // 进入"未提交"前的临时态：清空当前提交摘要，露出提交表单
-  currentSubmission.value = null
+  if (!canResubmit.value) return
+  submitText.value=currentSubmission.value?.submitText || ''
+  uploadedFile.value=null
+  editingSubmission.value=true
 }
 async function handleSubmit() {
   if (!task.value) return
   if (taskMode.value === 'exam') return
-  if (currentTask.value?.status === 'submitted' || currentTask.value?.status === 'done') {
+  if (isSubmitDisabled.value) {
     ElMessage.info('任务已提交，无需重复提交')
     return
   }
@@ -514,6 +402,7 @@ async function handleSubmit() {
       submitFileUrl: uploadedFile.value?.fileUrl,
       submitFileName: uploadedFile.value?.fileName,
     })
+    editingSubmission.value=false
     ElMessage.success('提交成功')
     submitText.value = ''
     uploadedFile.value = null
@@ -524,9 +413,6 @@ async function handleSubmit() {
     submitting.value = false
   }
 }
-onUnmounted(() => {
-  void flushTaskVideoLog('PAUSE')
-})
 onMounted(fetchTask)
 </script>
 
@@ -550,22 +436,21 @@ onMounted(fetchTask)
         返回任务中心
       </RouterLink>
       <div class="title-row">
-        <div>
-          <p class="eyebrow">{{ currentTask.course }} · {{ currentTask.taskType }}</p>
-          <h1>{{ currentTask.title }}</h1>
-        </div>
+        <h1>{{ currentTask.title }}</h1>
         <span class="status-chip" :class="statusMeta[currentTask.status].className">
           {{ statusMeta[currentTask.status].label }}
         </span>
       </div>
       <div class="header-meta">
+        <span v-if="taskTypeLabels[currentTask.taskType]">{{ taskTypeLabels[currentTask.taskType] }}</span>
         <span><el-icon><Calendar /></el-icon> 截止时间：{{ currentTask.deadline }}</span>
-        <span v-if="currentTask.totalScore"><el-icon><Check /></el-icon> 总分：{{ currentTask.totalScore }}</span>
+        <span v-if="task?.videoThreshold && task.scoreComponent===''">只记录完成情况，不计入总评</span>
+        <span v-else-if="currentTask.totalScore"><el-icon><Check /></el-icon> 总分：{{ currentTask.totalScore }}</span>
         <span v-if="currentTask.allowLateSubmit"><el-icon><Clock /></el-icon> 允许迟交</span>
       </div>
     </div>
 
-    <div class="detail-grid">
+    <div class="detail-grid" :class="{ 'video-grid':taskMode==='video' }">
       <main class="detail-main">
         <article class="content-card">
           <div class="card-title">
@@ -642,45 +527,36 @@ onMounted(fetchTask)
           </template>
 
           <template v-else-if="taskMode === 'video'">
-            <video
-              v-if="firstVideoResource"
-              ref="taskVideoElementRef"
-              class="task-video-player"
-              :src="resolveResourceUrl(firstVideoResource.fileUrl)"
-              controls
-              playsinline
-              preload="metadata"
-              @play="handleTaskVideoPlay"
-              @timeupdate="handleTaskVideoTimeUpdate"
-              @seeking="handleTaskVideoSeeking"
-              @seeked="handleTaskVideoSeeked"
-              @pause="handleTaskVideoPause"
-              @ended="handleTaskVideoEnded"
-            ></video>
+            <StudyPlayer v-if="currentVideo" :class-id="studentScope.classId" :asset="'RESOURCE:'+currentVideo.id" :task-id="task?.id"
+              @completed="task && loadCurrentSubmission(task.id)" />
             <div v-else class="task-action-panel">
               <strong>暂无可播放视频</strong>
               <span>请按教师在任务说明中的要求完成观看。</span>
             </div>
-            <div v-if="linkedResources.length" class="linked-resource-list compact">
+            <div v-if="taskVideos.length > 1" class="linked-resource-list compact">
               <button
-                v-for="resource in linkedResources"
+                v-for="resource in taskVideos"
                 :key="resource.id"
                 class="linked-resource-card"
+                :aria-pressed="currentVideo?.id===resource.id"
                 type="button"
-                @click="openLinkedResourcePreview(resource)"
+                @click="selectedVideo=resource.id"
               >
                 <strong>{{ resourceTitle(resource) }}</strong>
                 <span>{{ resourceTypeName(resource) }} · {{ formatFileSize(resource.fileSize) }}</span>
               </button>
             </div>
+            <p class="video-rule" v-if="task?.videoThreshold">所有关联视频在任务期内覆盖达到 {{task.videoThreshold}}% 后自动提交。{{currentSubmission?'已提交，正式成绩以发布为准。':''}}</p>
+            <template v-else>
             <el-input v-model="submitText" type="textarea" :rows="3" placeholder="可填写观看备注（选填）" />
             <button class="primary-action success" type="button" :disabled="isSubmitDisabled" @click="handleSubmit">
               {{ primaryActionLabel }}
             </button>
+            </template>
           </template>
 
           <template v-else>
-            <template v-if="currentSubmission">
+            <template v-if="currentSubmission && !editingSubmission">
               <div class="submitted-summary">
                 <div class="submitted-summary-head">
                   <el-icon><Check /></el-icon>
@@ -709,7 +585,7 @@ onMounted(fetchTask)
                 </div>
               </div>
               <button
-                v-if="isSubmissionLocked && currentTask.status !== 'overdue'"
+                v-if="canResubmit"
                 class="primary-action"
                 :class="statusMeta[currentTask.status].className"
                 type="button"
@@ -719,6 +595,9 @@ onMounted(fetchTask)
               </button>
             </template>
             <template v-else>
+              <p v-if="editingSubmission">提交后将替换原有内容和附件，请重新选择需要保留的文件。
+                <el-button link @click="editingSubmission=false">取消重新提交</el-button>
+              </p>
               <input
                 ref="uploadInputRef"
                 class="hidden-file-input"
@@ -779,14 +658,7 @@ onMounted(fetchTask)
     class="task-resource-preview-dialog"
   >
     <section v-if="activePreviewResource" class="task-resource-preview-stage">
-      <video
-        v-if="isVideoCourseResource(activePreviewResource) && activePreviewResourceUrl"
-        class="task-resource-video-preview"
-        :src="activePreviewResourceUrl"
-        controls
-        playsinline
-        preload="metadata"
-      />
+      <StudyPlayer v-if="isVideoCourseResource(activePreviewResource) && activePreviewResourceUrl" :class-id="studentScope.classId" :asset="'RESOURCE:'+activePreviewResource.id" />
       <img
         v-else-if="isImageCourseResource(activePreviewResource) && activePreviewResourceUrl"
         class="task-resource-image-preview"
@@ -801,7 +673,7 @@ onMounted(fetchTask)
       />
       <div v-else-if="resourcePreviewLoading" class="task-resource-placeholder">
         <el-icon><Document /></el-icon>
-        <strong>{{ activePreviewResource.fileName }}</strong>
+        <strong>{{ showStudentFileName(activePreviewResource.fileName) ? activePreviewResource.fileName : activePreviewResource.resourceTitle }}</strong>
         <span>正在生成 Office 在线预览</span>
       </div>
       <div v-else-if="canRenderPreviewOffice" class="task-office-preview">
@@ -821,7 +693,7 @@ onMounted(fetchTask)
       </div>
       <div v-else class="task-resource-placeholder">
         <el-icon><Document /></el-icon>
-        <strong>{{ activePreviewResource.fileName }}</strong>
+        <strong>{{ showStudentFileName(activePreviewResource.fileName) ? activePreviewResource.fileName : activePreviewResource.resourceTitle }}</strong>
         <span>{{ resourcePreviewMessage }}</span>
       </div>
     </section>
@@ -834,17 +706,17 @@ onMounted(fetchTask)
 
 <style scoped>
 .task-detail-page {
-  --primary-color: #1a62ff;
-  --success-color: #00c48c;
+  --primary-color: var(--el-color-primary);
+  --success-color: #078661;
   --warning-color: #ff7d00;
   --danger-color: #f53f3f;
   --text-main: #1d2129;
   --text-regular: #4e5969;
-  --text-secondary: #86909c;
-  --border-light: #f2f3f5;
+  --text-secondary: #637083;
+  --border-light: #edf0f5;
   --bg-white: #ffffff;
   --bg-soft: #f7f8fa;
-  --card-shadow: 0 4px 16px rgba(0, 0, 0, 0.03);
+  --card-shadow: 0 4px 18px rgb(25 40 74 / 4%);
 
   display: flex;
   flex-direction: column;
@@ -883,12 +755,6 @@ onMounted(fetchTask)
   gap: 20px;
 }
 
-.eyebrow {
-  margin: 0 0 8px;
-  color: var(--primary-color);
-  font-size: 13px;
-  font-weight: 600;
-}
 
 h1,
 h2,
@@ -998,7 +864,7 @@ h1 {
 
 .task-attachment-card:hover {
   border-color: var(--primary-color);
-  background: #f0fbf9;
+  background: #f0f4ff;
 }
 
 .task-attachment-card .el-icon {
@@ -1521,11 +1387,21 @@ h1 {
 }
 
 .feedback-card {
-  background: linear-gradient(135deg, #ffffff, #f8fbff);
+  background: #fff;
 }
 
 .feedback-card .card-title .el-icon {
   color: var(--warning-color);
+}
+
+.video-grid .detail-side { order:-1; min-width:0; }
+.video-grid .linked-resource-card[aria-pressed=true] { border-color:var(--primary-color); background:#f0f4ff; }
+.video-grid .video-rule { border-top:1px solid #e5e9f1; color:#536876; font-size:14px; line-height:1.75; padding-top:12px; margin:8px 0 0; }
+.video-grid .submit-card { padding:18px 22px; }
+.video-grid .card-title { margin-bottom:12px; }
+@media (min-width:1101px) {
+  .detail-grid.video-grid { grid-template-columns:minmax(0,1fr) minmax(280px,27%); }
+  .video-grid :deep(.study-player video) { max-height:50vh; }
 }
 
 @media (max-width: 1100px) {

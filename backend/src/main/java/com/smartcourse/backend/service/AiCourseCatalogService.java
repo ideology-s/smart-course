@@ -6,19 +6,17 @@ import com.smartcourse.backend.common.BusinessException;
 import com.smartcourse.backend.dto.AiCourseCatalogDraft;
 import com.smartcourse.backend.entity.TeachingClass;
 import com.smartcourse.backend.repository.TeachingClassRepository;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
 @Service
 public class AiCourseCatalogService {
+    @org.springframework.beans.factory.annotation.Autowired private PythonCourseService courses;
+    @org.springframework.beans.factory.annotation.Autowired private ClassAccess access;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String DEFAULT_ERROR_MESSAGE = "AI 大纲识别失败，请重试";
@@ -39,78 +37,45 @@ public class AiCourseCatalogService {
             throw new BusinessException(400, "请先上传大纲文件");
         }
 
-        TeachingClass teachingClass = teachingClassRepository.findById(courseId)
-                .orElseThrow(() -> new BusinessException(404, "课程不存在"));
+        TeachingClass teachingClass;
+        if (courses != null) {
+            courses.requireEditor(access.teacherId());
+            if (!courses.courseId().equals(courseId)) throw new BusinessException(404, "课程不存在");
+            teachingClass = new TeachingClass();
+            teachingClass.setCourseInfoJson(courses.courseInfoJson(null));
+        } else {
+            teachingClass = teachingClassRepository.findById(courseId)
+                    .orElseThrow(() -> new BusinessException(404, "课程不存在"));
+        }
 
         String outlineText = extractOutlineText(file);
         if (outlineText.isBlank()) {
             throw new BusinessException(400, "未识别到可用的大纲内容，请更换文件后重试");
         }
 
-        String context = buildContext(teachingClass, file.getOriginalFilename(), outlineText);
+        String context = buildContext(teachingClass, outlineText);
         String raw = aiChatService.generateCourseCatalogDraft(context);
         return parseDraft(raw);
     }
 
-    private String buildContext(TeachingClass teachingClass, String originalFilename, String outlineText) {
+    private String buildContext(TeachingClass teachingClass, String outlineText) {
         StringBuilder builder = new StringBuilder();
         builder.append("课程名称: ").append(resolveCourseName(teachingClass)).append('\n');
         builder.append("班级名称: ").append(nullToEmpty(teachingClass.getClassName())).append('\n');
         builder.append("学期: ").append(nullToEmpty(teachingClass.getSemester())).append('\n');
-        builder.append("文件名: ").append(nullToEmpty(originalFilename)).append('\n');
         builder.append("\n以下是课程大纲文本，请按章节结构提取目录：\n");
         builder.append(outlineText);
         return builder.toString();
     }
 
     private String extractOutlineText(MultipartFile file) {
-        try {
-            String filename = nullToEmpty(file.getOriginalFilename()).toLowerCase();
-            if (filename.endsWith(".docx")) {
-                return normalizeText(extractDocxText(file));
-            }
-            return normalizeText(new String(file.getBytes(), StandardCharsets.UTF_8));
-        } catch (IOException ex) {
-            throw new BusinessException(500, "读取大纲文件失败");
-        }
-    }
-
-    private String extractDocxText(MultipartFile file) throws IOException {
-        StringBuilder builder = new StringBuilder();
-        try (ZipInputStream zip = new ZipInputStream(file.getInputStream(), StandardCharsets.UTF_8)) {
-            ZipEntry entry;
-            while ((entry = zip.getNextEntry()) != null) {
-                if (!"word/document.xml".equals(entry.getName())) {
-                    continue;
-                }
-                String xml = new String(zip.readAllBytes(), StandardCharsets.UTF_8);
-                builder.append(xml
-                        .replaceAll("</w:p>", "\n")
-                        .replaceAll("<[^>]+>", "")
-                        .replace("&lt;", "<")
-                        .replace("&gt;", ">")
-                        .replace("&amp;", "&")
-                        .replace("&quot;", "\"")
-                        .replace("&apos;", "'"));
-                break;
-            }
-        }
-        return builder.toString();
-    }
-
-    private String normalizeText(String value) {
-        String text = trimToEmpty(value)
-                .replace('\u0000', ' ')
-                .replaceAll("[\\p{Cntrl}&&[^\r\n\t]]", " ")
-                .replaceAll("[ \t]{2,}", " ")
-                .replaceAll("\n{3,}", "\n\n")
-                .trim();
-        return text.length() > 12000 ? text.substring(0, 12000) : text;
+        return AiDocuments.outline(file);
     }
 
     private AiCourseCatalogDraft parseDraft(String raw) {
         try {
-            JsonNode root = MAPPER.readTree(stripCodeFence(raw));
+            JsonNode root = AiOutput.object(raw);
+            AiOutput.draft(root,false);
             JsonNode nodesNode = root.path("nodes");
             if (!nodesNode.isArray() || nodesNode.isEmpty()) {
                 throw new BusinessException(500, DEFAULT_ERROR_MESSAGE);
@@ -170,18 +135,6 @@ public class AiCourseCatalogService {
 
     private String normalizeNodeType(String nodeType) {
         return "节".equals(nodeType) ? "节" : "章";
-    }
-
-    private String stripCodeFence(String raw) {
-        String trimmed = trimToEmpty(raw);
-        if (trimmed.startsWith("```")) {
-            int firstLineBreak = trimmed.indexOf('\n');
-            int lastFence = trimmed.lastIndexOf("```");
-            if (firstLineBreak >= 0 && lastFence > firstLineBreak) {
-                return trimmed.substring(firstLineBreak + 1, lastFence).trim();
-            }
-        }
-        return trimmed;
     }
 
     private String trimToEmpty(String value) {

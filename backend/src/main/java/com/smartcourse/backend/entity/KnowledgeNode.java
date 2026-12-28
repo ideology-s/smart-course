@@ -8,7 +8,7 @@ import jakarta.persistence.Table;
 @Table(name = "knowledge_node")
 public class KnowledgeNode extends BaseEntity {
 
-    @Column(name = "course_id")
+    @Column(name = "formal_course_id")
     private Long courseId;
 
     @Column(name = "catalog_node_id")

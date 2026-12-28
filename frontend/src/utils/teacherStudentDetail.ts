@@ -18,19 +18,19 @@ type StudentLike = Pick<TeacherStudent, 'id' | 'studentNo' | 'classId' | 'classN
 
 const formatScore = (score: number | undefined) => {
   if (score === undefined || !Number.isFinite(score)) return '暂无成绩'
-  return `${Math.round(score * 10) / 10} 分`
+  return `${score} 分`
 }
 
 const latestScoreTask = (tasks: TaskScoreStat[] = []) => {
-  const scoredTasks = tasks.filter((task) => Number.isFinite(Number(task.score)))
+  const scoredTasks = tasks.filter((task) => task.score != null && Number.isFinite(Number(task.score)))
   return scoredTasks.at(-1)
 }
 
 const uniqueNonEmpty = (items: Array<string | undefined>) => Array.from(new Set(items.map((item) => item?.trim() || '').filter(Boolean)))
 
 export function findStudentGradeStat(student: StudentLike, stats: StudentGradeStat[]) {
-  return stats.find((item) => item.id === student.id)
-    ?? stats.find((item) => item.studentNo === student.studentNo && item.className === student.className)
+  return stats.find((item) => item.id === student.id && (!student.classId || item.classId === student.classId))
+    ?? stats.find((item) => item.studentNo === student.studentNo && !!student.classId && item.classId === student.classId)
 }
 
 export function buildStudentDetailPanels(
@@ -42,14 +42,14 @@ export function buildStudentDetailPanels(
   const latestTask = latestScoreTask(stat?.taskScores)
   const recentScore = latestTask ? formatScore(Number(latestTask.score)) : formatScore(stat?.currentScore ?? stat?.averageScore)
   const courses = uniqueNonEmpty(classStats
-    .filter((item) => item.id === student.classId || item.name === student.className)
+    .filter((item) => item.id === student.classId)
     .map((item) => item.courseName || item.name))
 
   const reminders: string[] = []
   if (pendingTasks > 0) {
     reminders.push(`${pendingTasks} 项任务待完成`)
   }
-  const lowScoreTask = (stat?.taskScores || []).filter((task) => Number(task.score) < 60).at(-1)
+  const lowScoreTask = (stat?.taskScores || []).filter((task) => task.score != null && Number(task.score) < 60).at(-1)
   if (lowScoreTask) {
     reminders.push(`${lowScoreTask.title}成绩低于 60 分`)
   }

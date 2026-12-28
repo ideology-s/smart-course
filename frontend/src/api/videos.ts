@@ -1,6 +1,7 @@
 import request from './request'
 
 export interface CourseVideo {
+  knowledgeNodeIdsJson?: string
   id: number
   classId: number
   uploaderId: number
@@ -45,4 +46,8 @@ export function createVideoLog(videoId: number, data: {
   clientSessionId?: string
 }) {
   return request.post<any, { code: number }>(`/api/videos/${videoId}/logs`, data)
+}
+
+export function updateVideoKnowledge(id: number, knowledgeNodeIds: number[]) {
+  return request.put<unknown, { data: CourseVideo }>(`/api/videos/${id}`, { knowledgeNodeIds })
 }

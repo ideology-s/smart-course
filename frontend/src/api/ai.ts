@@ -1,15 +1,15 @@
 import request from './request'
 
 export function aiChat(message: string, context?: string) {
-  return request.post<any, { code: number; data: { reply: string } }>('/api/ai/chat', { message, context })
+  return request.post<any, { code: number; data: { reply: string } }>('/api/ai/chat', { message, context }, { timeout: 195000 })
 }
 
-export async function aiChatStream(message: string, onChunk: (chunk: string) => void, context?: string) {
+export async function aiChatStream(message: string, onChunk: (chunk: string) => void, context?: string, signal?: AbortSignal) {
   const baseURL = import.meta.env.VITE_API_BASE_URL || ''
   const token = localStorage.getItem('token') || sessionStorage.getItem('token')
 
   const response = await fetch(`${baseURL}/api/ai/chat/stream`, {
-    method: 'POST',
+    method: 'POST', signal,
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -17,43 +17,42 @@ export async function aiChatStream(message: string, onChunk: (chunk: string) => 
     body: JSON.stringify({ message, context }),
   })
 
-  if (!response.ok || !response.body) {
-    throw new Error('AI 流式请求失败')
+  if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
+    throw new Error('暂时无法回答，请稍后再试。')
   }
 
   const reader = response.body.getReader()
   const decoder = new TextDecoder('utf-8')
   let buffer = ''
-
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-
-    buffer += decoder.decode(value, { stream: true })
-    const events = buffer.split(/\r?\n\r?\n/)
-    buffer = events.pop() || ''
-
-    for (const event of events) {
-      const data = event
-        .split(/\r?\n/)
-        .filter((line) => line.startsWith('data:'))
-        .map((line) => line.slice(5).trimStart())
-        .join('\n')
-
-      if (data && data !== '[DONE]') {
-        onChunk(data)
+  let completed = false
+  let received = false
+  function dispatch(event: string) {
+    const lines = event.split(/\r?\n/)
+    const kind = lines.find(line => line.startsWith('event:'))?.slice(6).trim()
+    const data = lines.filter(line => line.startsWith('data:')).map(line => !kind && line.startsWith('data: ') ? line.slice(6) : line.slice(5)).join('\n')
+    if (kind === 'error') throw new Error(data.trim() || '生成失败，请稍后再试。')
+    if (kind === 'done' || (!kind && data.trim() === '[DONE]')) { completed = true; return }
+    if (data) { received = true; onChunk(data) }
+  }
+  try {
+    while (!completed) {
+      const { done, value } = await reader.read()
+      buffer += decoder.decode(value, { stream: !done })
+      const frames = buffer.split(/\r?\n\r?\n/)
+      buffer = frames.pop() || ''
+      for (const event of frames) {
+        dispatch(event)
+        if (completed) break
+      }
+      if (done) {
+        if (!completed && buffer) dispatch(buffer)
+        break
       }
     }
-  }
-
-  const tail = buffer
-    .split(/\r?\n/)
-    .filter((line) => line.startsWith('data:'))
-    .map((line) => line.slice(5).trimStart())
-    .join('\n')
-
-  if (tail && tail !== '[DONE]') {
-    onChunk(tail)
+    if (!completed || !received) throw new Error('回复中断，未自动重试。')
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
 }
 export function extractResourceKnowledge(resourceId: number) {

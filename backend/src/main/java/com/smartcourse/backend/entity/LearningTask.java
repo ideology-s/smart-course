@@ -34,6 +34,7 @@ public class LearningTask extends BaseEntity {
     @Column(name = "resource_ids_json", columnDefinition = "json")
     private String resourceIdsJson;
 
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
     @Column(name = "knowledge_node_ids_json", columnDefinition = "json")
     private String knowledgeNodeIdsJson;
 
@@ -185,4 +186,9 @@ public class LearningTask extends BaseEntity {
     public void setStatus(String status) {
         this.status = status;
     }
+
+    @jakarta.persistence.Column(name="video_threshold")
+    private Integer videoThreshold;
+    public Integer getVideoThreshold(){return videoThreshold;}
+    public void setVideoThreshold(Integer threshold){this.videoThreshold=threshold;}
 }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { studentScope } from '../../stores/studentClass'
 import { inject, nextTick, onMounted, ref } from 'vue'
 import { getConversations, getConversation, sendMessage, markConversationAsRead, deleteConversation } from '../../api/messages'
 import { getStudentContacts } from '../../api/student'
@@ -39,7 +40,7 @@ async function loadConversations() {
 
 async function loadContacts() {
   try {
-    const res = await getStudentContacts()
+    const res = await getStudentContacts(studentScope.classId)
     contacts.value = res.data || []
   } catch {
     contacts.value = []
@@ -248,12 +249,17 @@ onMounted(() => {
 <style scoped>
 .messages-page {
   display: flex;
-  height: calc(100vh - 56px);
-  background: #f5f7fa;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid #ebeef5;
+  background: white;
+  box-shadow: var(--card-shadow);
 }
 
 .messages-sidebar {
-  width: 320px;
+  width: clamp(218px, 28%, 320px);
   background: white;
   border-right: 1px solid #ebeef5;
   display: flex;
@@ -283,7 +289,7 @@ onMounted(() => {
   background: none;
   font-size: 14px;
   font-weight: 500;
-  color: #86909c;
+  color: #617087;
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -294,8 +300,8 @@ onMounted(() => {
 }
 
 .sidebar-tabs button.active {
-  color: #2fb8aa;
-  border-bottom-color: #2fb8aa;
+  color: var(--primary-color);
+  border-bottom-color: var(--primary-color);
 }
 
 .tab-count {
@@ -307,8 +313,8 @@ onMounted(() => {
 }
 
 .sidebar-tabs button.active .tab-count {
-  background: #e8f4f3;
-  color: #2fb8aa;
+  background: #edf3ff;
+  color: var(--primary-color);
 }
 
 .sidebar-list {
@@ -331,14 +337,14 @@ onMounted(() => {
 }
 
 .list-item.active {
-  background: #e8f4f3;
+  background: #edf3ff;
 }
 
 .item-avatar {
   width: 44px;
   height: 44px;
   border-radius: 12px;
-  background: #2fb8aa;
+  background: var(--primary-color);
   color: white;
   display: flex;
   align-items: center;
@@ -353,7 +359,7 @@ onMounted(() => {
 }
 
 .item-avatar.student {
-  background: #2fb8aa;
+  background: var(--primary-color);
 }
 
 .item-info {
@@ -369,7 +375,7 @@ onMounted(() => {
 
 .item-last {
   font-size: 12px;
-  color: #86909c;
+  color: #617087;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -378,7 +384,7 @@ onMounted(() => {
 
 .item-detail {
   font-size: 12px;
-  color: #86909c;
+  color: #617087;
   margin-top: 2px;
 }
 
@@ -429,6 +435,7 @@ onMounted(() => {
 }
 
 .messages-main {
+  min-width: 0;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -492,7 +499,7 @@ onMounted(() => {
 }
 
 .message-bubble.sent .bubble-content {
-  background: #2fb8aa;
+  background: var(--primary-color);
   color: white;
   border-bottom-right-radius: 4px;
 }

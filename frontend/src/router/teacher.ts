@@ -3,7 +3,6 @@ import type { RouteRecordRaw } from 'vue-router'
 const teacherLayout = () => import('../views/teacher/TeacherLayout.vue')
 const teacherWorkbench = () => import('../views/teacher/TeacherWorkbenchView.vue')
 const teacherCourses = () => import('../views/teacher/TeacherCoursesView.vue')
-const teacherCourseClasses = () => import('../views/teacher/TeacherCourseClassesView.vue')
 const teacherCourseCatalog = () => import('../views/teacher/TeacherCourseCatalogView.vue')
 const teacherResources = () => import('../views/teacher/TeacherResourcesView.vue')
 const teacherStudents = () => import('../views/teacher/TeacherStudentsView.vue')
@@ -45,8 +44,7 @@ const teacherRoutes: RouteRecordRaw[] = [
       {
         path: 'courses/:courseId/classes',
         name: 'teacher-course-classes',
-        component: teacherCourseClasses,
-        meta: { section: 'courses' },
+        redirect: { name: 'teacher-classes' },
       },
       {
         path: 'courses/:courseId/catalog',
@@ -107,6 +105,12 @@ const teacherRoutes: RouteRecordRaw[] = [
         name: 'teacher-knowledge-graph',
         component: teacherKnowledgeGraph,
         meta: { section: 'knowledge-graph' },
+      },
+      {
+        path: 'video-study',
+        name: 'teacher-video-study',
+        component: () => import('../views/teacher/VideoStudyView.vue'),
+        meta: { section: 'video-study' },
       },
       {
         path: 'grades',

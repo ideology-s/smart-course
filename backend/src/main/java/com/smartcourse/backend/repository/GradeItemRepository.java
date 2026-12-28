@@ -6,6 +6,8 @@ import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface GradeItemRepository extends JpaRepository<GradeItem, Long> {
+    List<GradeItem> findByClassId(Long classId);
+
     List<GradeItem> findByClassIdAndStudentId(Long classId, Long studentId);
 
     List<GradeItem> findByStudentId(Long studentId);

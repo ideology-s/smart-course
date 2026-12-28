@@ -4,13 +4,11 @@ import { Check, EditPen, Key, Lock, Message, User } from '@element-plus/icons-vu
 import { ElMessage } from 'element-plus'
 import { useUserStore } from '../../stores/user'
 import { updateProfile, changePassword, sendVerificationCode } from '../../api/auth'
-import { getClasses, type TeachingClass } from '../../api/classes'
+import { teaching, scopedClasses as classes } from '../../stores/teaching'
 import { uploadFile } from '../../api/resources'
 
 const userStore = useUserStore()
 const saving = ref(false)
-const classes = ref<TeachingClass[]>([])
-const classesLoading = ref(false)
 const avatarUploading = ref(false)
 const avatarInputRef = ref<HTMLInputElement | null>(null)
 
@@ -105,17 +103,6 @@ async function handleChangePassword() {
   }
 }
 
-async function fetchClasses() {
-  classesLoading.value = true
-  try {
-    const res = await getClasses({ page: 1, pageSize: 50 })
-    classes.value = res.data.records
-  } catch {
-    // handled by interceptor
-  } finally {
-    classesLoading.value = false
-  }
-}
 
 function openEmailDialog() {
   emailForm.newEmail = ''
@@ -206,17 +193,9 @@ async function handleAvatarChange(event: Event) {
   }
 }
 
-function parseCourseInfo(courseInfoJson: string): Record<string, unknown> {
-  try {
-    return JSON.parse(courseInfoJson || '{}')
-  } catch {
-    return {}
-  }
-}
 
 onMounted(() => {
   initProfile()
-  fetchClasses()
 })
 </script>
 
@@ -226,7 +205,6 @@ onMounted(() => {
     <header class="profile-hero">
       <div class="hero-titles">
         <h1 class="page-title">个人中心</h1>
-        <p class="page-desc">管理您的个人资料、账号安全与教学信息。</p>
       </div>
       <button class="save-btn" type="button" :disabled="saving" @click="handleSaveProfile">
         <el-icon><Check /></el-icon> {{ saving ? '保存中...' : '保存更改' }}
@@ -255,15 +233,15 @@ onMounted(() => {
             <div class="avatar-wrapper">
               <el-avatar
                 :size="100"
-                :src="user?.avatarUrl || `https://api.dicebear.com/7.x/notionists/svg?seed=${user?.username || 'default'}`"
+                 :src="user?.avatarUrl || undefined"
                 class="user-avatar"
-              />
+              >{{ (user?.username || '教师').slice(0, 1) }}</el-avatar>
               <button class="avatar-edit-btn" type="button" aria-label="更换头像" :disabled="avatarUploading" @click="triggerAvatarUpload">
                 <el-icon v-if="avatarUploading" class="is-loading"><EditPen /></el-icon>
                 <el-icon v-else><EditPen /></el-icon>
               </button>
             </div>
-            <span class="avatar-hint">支持 JPG、PNG 格式，最大 5MB</span>
+            <span class="avatar-hint">JPG、PNG，最大 5 MB</span>
           </div>
 
           <div class="form-section">
@@ -302,18 +280,15 @@ onMounted(() => {
             <h2>我的教学班</h2>
           </div>
         </div>
-        <div v-if="classesLoading" class="classes-loading">
-          <el-icon class="is-loading"><Key /></el-icon> 加载中...
-        </div>
-        <div v-else-if="classes.length === 0" class="classes-empty">
-          <p>暂无教学班</p>
-          <p class="classes-hint">可在课程管理中创建教学班</p>
+        <div v-if="classes.length === 0" class="classes-empty">
+          <p>暂无教学班，可在班级管理中创建。</p>
+
         </div>
         <div v-else class="class-list">
           <div v-for="cls in classes" :key="cls.id" class="class-item">
             <div class="class-info">
               <h3>{{ cls.className }}</h3>
-              <p>{{ cls.semester }} · {{ parseCourseInfo(cls.courseInfoJson).courseName || '未命名课程' }}</p>
+              <p>{{ cls.semester }} · {{ teaching.course?.courseName }}</p>
             </div>
             <div class="class-meta">
               <span class="class-code">邀请码：{{ cls.inviteCode }}</span>
@@ -341,7 +316,7 @@ onMounted(() => {
               </div>
               <div class="item-info">
                 <h3>登录密码</h3>
-                <p>已设置。建议您定期更改密码以保护账号安全。</p>
+
               </div>
             </div>
             <button class="action-btn ghost" type="button" @click="passwordDialogVisible = true">修改密码</button>
@@ -354,7 +329,7 @@ onMounted(() => {
               </div>
               <div class="item-info">
                 <h3>绑定邮箱</h3>
-                <p>当前绑定：{{ user?.email || '未设置' }}</p>
+                <p>{{ user?.email || '未设置' }}</p>
               </div>
             </div>
             <button class="action-btn ghost" type="button" @click="openEmailDialog">更换邮箱</button>
@@ -415,15 +390,15 @@ onMounted(() => {
 
 <style scoped>
 .profile-container {
-  --primary-color: #2fb8aa;
-  --primary-hover: #26a79a;
+  --primary-color: var(--el-color-primary);
+  --primary-hover: var(--el-color-primary-dark-2);
   --warning-color: #FF7D00;
   --text-main: #1D2129;
   --text-regular: #4E5969;
-  --text-secondary: #86909C;
+  --text-secondary: #61747b;
   --border-light: #F2F3F5;
   --bg-white: #FFFFFF;
-  --card-shadow: 0 4px 20px rgba(0, 0, 0, 0.03);
+  --card-shadow: none;
 
   flex: 1;
   display: flex;
@@ -431,7 +406,7 @@ onMounted(() => {
   gap: 20px;
   height: 100%;
   padding: 24px 28px;
-  background: #f2f6fb;
+  background: #f5f7f8;
   box-sizing: border-box;
 }
 
@@ -439,25 +414,19 @@ onMounted(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  background: var(--bg-white);
-  border-radius: 12px;
-  padding: 24px 32px;
-  box-shadow: var(--card-shadow);
-  border: 1px solid var(--border-light);
   flex-shrink: 0;
 }
 
-.page-title { margin: 0 0 8px 0; font-size: 22px; font-weight: 700; color: var(--text-main); }
-.page-desc { margin: 0; font-size: 14px; color: var(--text-secondary); line-height: 1.5; }
+.page-title { margin: 0; font-size: 22px; font-weight: 600; color: var(--text-main); }
 
 .save-btn {
   background: var(--primary-color);
   color: white; border: none;
   padding: 10px 24px; border-radius: 8px; font-size: 14px; font-weight: 600;
   cursor: pointer; display: flex; align-items: center; gap: 6px;
-  box-shadow: 0 4px 12px rgba(47, 184, 170, 0.2); transition: 0.3s;
+  transition: background-color .15s ease-out;
 }
-.save-btn:hover { background: var(--primary-hover); transform: translateY(-2px); }
+.save-btn:hover { background: var(--primary-hover); }
 
 .profile-content-scroll {
   flex: 1;
@@ -607,7 +576,6 @@ onMounted(() => {
   text-align: center; padding: 24px 0;
 }
 .classes-empty p { margin: 0; color: var(--text-secondary); font-size: 14px; }
-.classes-hint { margin-top: 4px !important; font-size: 13px !important; }
 
 .class-list { display: flex; flex-direction: column; gap: 12px; }
 

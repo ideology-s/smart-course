@@ -1,5 +1,7 @@
 package com.smartcourse.backend.controller;
 
+import com.smartcourse.backend.service.ClassAccess;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -153,11 +155,12 @@ class LearningCoreControllerTest {
         assertThat(page.getRecords()).containsExactly(created);
         assertThat(page.getTotal()).isEqualTo(1L);
 
+        ControllerSecurityFixtures.tasks(controller, learningTaskRepository, 2L, 5L);
         when(learningTaskRepository.findById(10L)).thenReturn(Optional.of(created));
         TaskSubmission submitted = controller.submitTask(10L, new SubmitTaskRequest(
                 5L,
                 "answer",
-                "/files/a.txt",
+                "/uploads/users/5/2026/12/00000000000000000000000000000000.txt",
                 "a.txt"
         )).getData();
         assertThat(submitted.getTaskId()).isEqualTo(10L);
@@ -177,7 +180,20 @@ class LearningCoreControllerTest {
         assertThat(graded.getScore()).isEqualByComparingTo("91");
         when(taskSubmissionRepository.findByTaskIdAndDeletedFalse(10L)).thenReturn(List.of(graded));
         when(examAttemptRepository.findByTaskIdOrderBySubmittedAtDesc(10L)).thenReturn(List.of());
-        when(classStudentRepository.findByClassIdAndDeletedFalse(1L)).thenReturn(List.of());
+        var enrolled = new com.smartcourse.backend.entity.ClassStudent();
+        enrolled.setClassId(1L);
+        enrolled.setStudentId(5L);
+        enrolled.setStatus("ACTIVE");
+        when(classStudentRepository.findByClassIdAndDeletedFalse(1L)).thenReturn(List.of(enrolled));
+        var scope = (com.smartcourse.backend.service.TeachingScope)
+                org.springframework.test.util.ReflectionTestUtils.getField(controller,"scope");
+        var access = (com.smartcourse.backend.service.ClassAccess)
+                org.springframework.test.util.ReflectionTestUtils.getField(controller,"access");
+        var publication = new com.smartcourse.backend.service.GradePublicationService(
+                learningTaskRepository,classStudentRepository,taskSubmissionRepository,
+                examAttemptRepository,gradeItemRepository,null,null,scope,access,null);
+        org.springframework.test.util.ReflectionTestUtils.setField(controller,"gradePublication",publication);
+        when(learningTaskRepository.lockTask(10L)).thenReturn(Optional.of(created));
         controller.publishTaskGrades(10L);
         verify(gradeItemRepository).save(any(GradeItem.class));
 
@@ -188,8 +204,10 @@ class LearningCoreControllerTest {
         paper.setGenerateType("MANUAL");
         paper.setTotalScore(new BigDecimal("100"));
         paper.setDurationMinutes(60);
-        when(examPaperRepository.findFirstByClassIdAndDeletedFalseOrderByCreatedAtDesc(1L))
-                .thenReturn(Optional.of(paper));
+        assertThatThrownBy(() -> controller.getTaskExamPaper(10L)).isInstanceOf(BusinessException.class);
+        created.setTaskType("EXAM");
+        created.setPaperId(30L);
+        when(examPaperRepository.findById(30L)).thenReturn(Optional.of(paper));
 
         ExamPaperQuestion relation = new ExamPaperQuestion();
         relation.setPaperId(30L);
@@ -207,6 +225,7 @@ class LearningCoreControllerTest {
         question.setScore(new BigDecimal("5"));
         when(questionRepository.findById(40L)).thenReturn(Optional.of(question));
 
+        org.springframework.test.util.ReflectionTestUtils.setField(controller, "publications", mock(com.smartcourse.backend.service.ExamPublicationService.class));
         Map<String, Object> paperData = controller.getTaskExamPaper(10L).getData();
         assertThat(paperData).containsEntry("id", 30L).containsEntry("paperTitle", "Paper A");
         assertThat((List<?>) paperData.get("questions")).hasSize(1);
@@ -276,6 +295,9 @@ class LearningCoreControllerTest {
             return attempt;
         });
 
+        ControllerSecurityFixtures.bindings(controller, questionKnowledgeRepository);
+        when(questionKnowledgeRepository.findByQuestionIdIn(List.of(100L))).thenReturn(List.of(
+                ControllerSecurityFixtures.link(100L, 11L), ControllerSecurityFixtures.link(100L, 12L)));
         Question saved = controller.createQuestion(new CreateQuestionRequest(
                 1L,
                 null,
@@ -381,104 +403,84 @@ class LearningCoreControllerTest {
 
     @Test
     void knowledgeControllerCoversGraphCrudAndTeacherCourses() {
-        KnowledgeNodeRepository nodeRepository = mock(KnowledgeNodeRepository.class);
-        KnowledgeEdgeRepository edgeRepository = mock(KnowledgeEdgeRepository.class);
-        TeachingClassRepository teachingClassRepository = mock(TeachingClassRepository.class);
-        KnowledgeController controller = new KnowledgeController(nodeRepository, edgeRepository, teachingClassRepository);
-
+        var course = mock(com.smartcourse.backend.service.PythonCourseService.class);
+        var identity = mock(com.smartcourse.backend.service.ClassAccess.class);
+        var locked = mock(com.smartcourse.backend.repository.CourseRepository.class);
+        var chapterRepo = mock(com.smartcourse.backend.repository.CourseChapterRepository.class);
+        var usage = mock(com.smartcourse.backend.service.KnowledgeUsageService.class);
+        var nodeRepository = mock(KnowledgeNodeRepository.class);
+        var edgeRepository = mock(KnowledgeEdgeRepository.class);
+        var official = new com.smartcourse.backend.entity.Course();
+        official.setId(88L);
+        official.setStatus("ACTIVE");
+        var chapter = new com.smartcourse.backend.entity.CourseChapter();
+        chapter.setId(3L);
+        when(locked.lockByCode("PYTHON-DA-001")).thenReturn(Optional.of(official));
+        when(chapterRepo.findByCourseIdAndDeletedFalseOrderBySortOrderAscIdAsc(88L)).thenReturn(List.of(chapter));
+        when(course.courseId()).thenReturn(88L);
+        when(identity.isTeacher()).thenReturn(true);
+        when(identity.teacherId()).thenReturn(7L);
+        var graphService = new com.smartcourse.backend.service.KnowledgeGraphService(locked, chapterRepo,
+                nodeRepository, edgeRepository, usage, course, identity);
+        var controller = new KnowledgeController(course,identity,graphService,usage,null,nodeRepository,edgeRepository);
+        var saved = new java.util.ArrayList<KnowledgeNode>();
+        var links = new java.util.ArrayList<KnowledgeEdge>();
+        when(nodeRepository.findByCourseIdAndDeletedFalse(88L)).thenAnswer(i -> saved.stream().filter(n -> !n.getDeleted()).toList());
+        when(edgeRepository.findBySourceNodeIdInAndDeletedFalse(any())).thenAnswer(i -> links.stream().filter(e -> !e.getDeleted()).toList());
         when(nodeRepository.save(any(KnowledgeNode.class))).thenAnswer(invocation -> {
-            KnowledgeNode node = invocation.getArgument(0);
-            if (node.getId() == null) {
-                node.setId(1L);
-            }
-            return node;
+            KnowledgeNode n = invocation.getArgument(0);
+            saved.add(n);
+            n.setId((long)saved.size());
+            return n;
         });
         when(edgeRepository.save(any(KnowledgeEdge.class))).thenAnswer(invocation -> {
-            KnowledgeEdge edge = invocation.getArgument(0);
-            if (edge.getId() == null) {
-                edge.setId(10L);
-            }
-            return edge;
+            KnowledgeEdge e = invocation.getArgument(0);
+            links.add(e);
+            e.setId(9L + links.size());
+            return e;
         });
-
-        KnowledgeNode node = controller.createNode(new CreateKnowledgeNodeRequest(
-                1L,
-                2L,
-                "Variables",
-                "PY-01",
-                "intro",
-                "EASY",
-                1,
-                null
-        )).getData();
+        var form = new com.smartcourse.backend.service.KnowledgeGraphService.Form();
+        form.catalogNodeId = 3L;
+        form.nodeName = "Variables";
+        form.nodeCode = "PY-01";
+        form.description = "intro";
+        form.difficulty = "EASY";
+        KnowledgeNode node = controller.createNode(form).getData();
         assertThat(node.getSourceType()).isEqualTo("MANUAL");
         assertThat(node.getStatus()).isEqualTo("CONFIRMED");
-
+        form.nodeCode = "PY-03";
+        form.nodeName = "Expressions";
+        controller.createNode(form);
         KnowledgeEdge edge = controller.createEdge(new CreateKnowledgeEdgeRequest(1L, 2L, "RELATED", null)).getData();
         assertThat(edge.getWeight()).isEqualByComparingTo(BigDecimal.ONE);
-
-        KnowledgeNode target = new KnowledgeNode();
-        target.setId(2L);
-        target.setCourseId(1L);
-        when(nodeRepository.findByCourseIdAndDeletedFalse(1L)).thenReturn(List.of(node, target));
-        when(edgeRepository.findByDeletedFalse()).thenReturn(List.of(edge));
-        Map<String, Object> graph = controller.graph(1L).getData();
+        Map<String,Object> graph = controller.graph(88L).getData();
         assertThat((List<?>) graph.get("nodes")).hasSize(2);
         assertThat((List<KnowledgeEdge>) graph.get("edges")).containsExactly(edge);
-        when(nodeRepository.findByDeletedFalse()).thenReturn(List.of(node, target));
         assertThat((List<?>) controller.graph(null).getData().get("nodes")).hasSize(2);
-
-        when(nodeRepository.findById(1L)).thenReturn(Optional.of(node));
-        KnowledgeNode updated = controller.updateNode(1L, new UpdateKnowledgeNodeRequest(
-                2L,
-                3L,
-                "Variables updated",
-                "PY-02",
-                "updated",
-                "MEDIUM",
-                2,
-                2L
-        )).getData();
+        form.nodeName = "Variables updated";
+        form.nodeCode = "PY-02";
+        form.setParentId(2L);
+        KnowledgeNode updated = controller.updateNode(1L,form).getData();
         assertThat(updated.getNodeName()).isEqualTo("Variables updated");
         assertThat(updated.getParentId()).isEqualTo(2L);
-
-        assertThatThrownBy(() -> controller.updateNode(1L, new UpdateKnowledgeNodeRequest(
-                null, null, null, null, null, null, null, 1L
-        ))).isInstanceOf(BusinessException.class);
-
-        when(edgeRepository.findById(10L)).thenReturn(Optional.of(edge));
+        form.setParentId(1L);
+        assertThatThrownBy(() -> controller.updateNode(1L,form)).isInstanceOf(BusinessException.class);
         KnowledgeEdge updatedEdge = controller.updateEdge(10L, new UpdateKnowledgeEdgeRequest("PREREQUISITE", new BigDecimal("2"))).getData();
         assertThat(updatedEdge.getRelationType()).isEqualTo("PREREQUISITE");
-
-        controller.deleteNode(1L);
-        assertThat(node.getDeleted()).isTrue();
         controller.deleteEdge(10L);
         assertThat(edge.getDeleted()).isTrue();
+        controller.deleteNode(1L);
+        assertThat(node.getDeleted()).isTrue();
+        assertThat(links).allMatch(KnowledgeEdge::getDeleted);
 
-        TeachingClass firstClass = new TeachingClass();
-        firstClass.setId(1L);
-        firstClass.setClassName("Class A");
-        firstClass.setSemester("2026 Spring");
-        firstClass.setCourseInfoJson("{\"courseName\":\"Python\"}");
-        TeachingClass duplicateCourse = new TeachingClass();
-        duplicateCourse.setId(2L);
-        duplicateCourse.setClassName("Class B");
-        duplicateCourse.setSemester("2026 Spring");
-        duplicateCourse.setCourseInfoJson("{\"courseName\":\"Python\"}");
-        when(teachingClassRepository.findByTeacherIdAndDeletedFalse(7L)).thenReturn(List.of(firstClass, duplicateCourse));
-
+        when(identity.teacherId()).thenReturn(7L,8L).thenThrow(new BusinessException(401,"未登录"));
+        when(course.describe(org.mockito.ArgumentMatchers.anyLong()))
+                .thenReturn(Map.of("id",88L,"courseName","Python编程与数据分析基础"));
         List<Map<String, Object>> courses = controller.getTeacherCourses("Bearer user-7").getData();
         assertThat(courses).hasSize(1);
-        assertThat(courses.get(0)).containsEntry("courseName", "Python");
-
-        TeachingClass invalidCourseInfo = new TeachingClass();
-        invalidCourseInfo.setId(3L);
-        invalidCourseInfo.setClassName("Broken Course");
-        invalidCourseInfo.setSemester("2026 Spring");
-        invalidCourseInfo.setCourseInfoJson("{bad-json");
-        when(teachingClassRepository.findByTeacherIdAndDeletedFalse(8L)).thenReturn(List.of(invalidCourseInfo));
+        assertThat(courses.get(0)).containsEntry("id",88L);
         assertThat(controller.getTeacherCourses("Bearer user-8").getData().get(0))
-                .containsEntry("courseName", "Broken Course");
+                .containsEntry("courseName","Python编程与数据分析基础");
         assertThatThrownBy(() -> controller.getTeacherCourses("bad-token"))
                 .isInstanceOf(BusinessException.class);
     }
@@ -488,6 +490,10 @@ class LearningCoreControllerTest {
         CourseVideoRepository videoRepository = mock(CourseVideoRepository.class);
         VideoLearningLogRepository videoLogRepository = mock(VideoLearningLogRepository.class);
         VideoController videoController = new VideoController(videoRepository, videoLogRepository);
+        var videoAccess = ControllerSecurityFixtures.teacher(videoController, 2L, 1L);
+        ControllerSecurityFixtures.bindings(videoController, mock(QuestionKnowledgeRepository.class));
+        when(videoAccess.studentId()).thenReturn(5L);
+        when(videoAccess.self(5L)).thenReturn(5L);
         Path uploadDir = Files.createTempDirectory(Path.of("target"), "video-uploads-");
         setField(videoController, "uploadDir", uploadDir.toString());
 
@@ -517,7 +523,7 @@ class LearningCoreControllerTest {
         CourseVideo deletedVideo = new CourseVideo();
         deletedVideo.setId(11L);
         deletedVideo.setDeleted(true);
-        when(videoRepository.findAll()).thenReturn(new ArrayList<>(List.of(uploaded, deletedVideo)));
+        when(videoRepository.findByClassIdAndDeletedFalseOrderBySortOrderAsc(1L)).thenReturn(List.of(uploaded, deletedVideo));
         assertThat(videoController.listVideos(null).getData()).containsExactly(uploaded);
 
         when(videoRepository.findByClassIdAndDeletedFalseOrderBySortOrderAsc(1L)).thenReturn(List.of(uploaded));
@@ -579,10 +585,26 @@ class LearningCoreControllerTest {
         });
         when(paperQuestionRepository.save(any(ExamPaperQuestion.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
+        var identity = ControllerSecurityFixtures.teacher(examPaperController, 2L, 1L);
+        var services = ControllerSecurityFixtures.bindings(examPaperController, mock(QuestionKnowledgeRepository.class));
+        var paperTasks = mock(LearningTaskRepository.class);
+        setField(examPaperController, "tasks", paperTasks);
+        var paperKnowledge = mock(com.smartcourse.backend.service.PaperKnowledgeService.class);
+        setField(examPaperController, "paperKnowledge", paperKnowledge);
+        when(paperKnowledge.prepare(any())).thenReturn(Map.of(
+                100L, new com.smartcourse.backend.service.PaperKnowledgeService.Prepared(List.of(11L),"{}",null),
+                101L, new com.smartcourse.backend.service.PaperKnowledgeService.Prepared(List.of(12L),"{}",null)));
+        var shared = mock(com.smartcourse.backend.service.PythonCourseService.class);
+        when(shared.courseId()).thenReturn(3L);
+        setField(examPaperController, "editor", new com.smartcourse.backend.service.PaperEditingService(
+                examPaperRepository, paperQuestionRepository, paperTasks, paperKnowledge, services, null, shared, identity));
+        assertThatThrownBy(() -> examPaperController.createPaper(Map.of(
+                "totalScore", 100, "questions", List.of(Map.of("id",100L,"score",5)))))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("总分");
         ExamPaper paper = examPaperController.createPaper(Map.of(
                 "classId", 1L,
                 "paperTitle", "Manual Paper",
-                "totalScore", 100,
+                "totalScore", 5,
                 "durationMinutes", 60,
                 "createdBy", 2L,
                 "questions", List.of(Map.of("id", 100L, "score", 5))
@@ -608,8 +630,11 @@ class LearningCoreControllerTest {
         ExamPaper deletedPaper = new ExamPaper();
         deletedPaper.setId(51L);
         deletedPaper.setDeleted(true);
-        when(examPaperRepository.findAll()).thenReturn(List.of(paper, deletedPaper));
-        when(paperQuestionRepository.findByPaperIdOrderBySortOrderAsc(50L)).thenReturn(List.of(paperRelation));
+        when(examPaperRepository.findByCreatedByAndDeletedFalse(2L)).thenReturn(List.of(paper, deletedPaper));
+        paperRelation.setId(1L);
+        paperRelation.setPaperId(50L);
+        when(paperKnowledge.authorizedQuestions(List.of(100L))).thenReturn(Map.of(100L, paperQuestion));
+        when(paperQuestionRepository.findByPaperIdInOrderBySortOrderAsc(List.of(50L))).thenReturn(List.of(paperRelation));
         when(questionRepository.findById(100L)).thenReturn(Optional.of(paperQuestion));
         assertThat((List<?>) examPaperController.listPapers(1L).getData().get(0).get("questions")).hasSize(1);
         assertThat(examPaperController.listPapers(null).getData()).hasSize(1);
@@ -619,35 +644,40 @@ class LearningCoreControllerTest {
         assertThat(paper.getDeleted()).isTrue();
 
         GradeItemRepository gradeItemRepository = mock(GradeItemRepository.class);
-        ExamAttemptRepository gradeAttemptRepository = mock(ExamAttemptRepository.class);
         LearningTaskRepository gradeTaskRepository = mock(LearningTaskRepository.class);
         AiLearningRecommendationService recommendationService = mock(AiLearningRecommendationService.class);
-        GradeController gradeController = new GradeController(
-                gradeItemRepository,
-                gradeAttemptRepository,
-                gradeTaskRepository,
-                recommendationService
-        );
+        ClassAccess gradeAccess = mock(ClassAccess.class);
+        when(gradeAccess.isTeacher()).thenReturn(true);
+        GradeController gradeController = GradeControllerTest.controller(gradeItemRepository,
+                gradeTaskRepository,gradeAccess,recommendationService,List.of(5L,6L),List.of());
+        LearningTask released = new LearningTask();
+        released.setId(35L);
+        released.setTaskType("HOMEWORK");
+        released.setStatus("GRADED");
+        released.setClassId(1L);
+        when(gradeTaskRepository.findByClassIdAndDeletedFalse(1L)).thenReturn(List.of(released));
         GradeItem gradeA = new GradeItem();
         gradeA.setClassId(1L);
+        gradeA.setTaskId(35L);
+        gradeA.setTotalScore(new BigDecimal("100"));
         gradeA.setStudentId(5L);
         gradeA.setScore(new BigDecimal("80"));
         GradeItem gradeB = new GradeItem();
         gradeB.setClassId(1L);
+        gradeB.setTaskId(35L);
+        gradeB.setTotalScore(new BigDecimal("100"));
         gradeB.setStudentId(6L);
         gradeB.setScore(new BigDecimal("100"));
         when(gradeItemRepository.findByClassIdAndStudentId(1L, 5L)).thenReturn(List.of(gradeA));
-        when(gradeItemRepository.findAll()).thenReturn(List.of(gradeA, gradeB));
-        when(gradeAttemptRepository.findByStudentId(5L)).thenReturn(List.of());
-        when(gradeAttemptRepository.findAll()).thenReturn(List.of());
+        when(gradeItemRepository.findByClassId(1L)).thenReturn(List.of(gradeA, gradeB));
 
         assertThat(gradeController.listGrades(1L, 5L, 1, 10).getData().getRecords()).containsExactly(gradeA);
         Map<String, Object> summary = gradeController.summary(1L).getData();
         assertThat(summary).containsEntry("averageScore", new BigDecimal("90.00"));
-        assertThat(summary).containsEntry("maxScore", new BigDecimal("100"));
-        assertThat(summary).containsEntry("minScore", new BigDecimal("80"));
-        when(gradeItemRepository.findAll()).thenReturn(List.of());
-        assertThat(gradeController.summary(99L).getData()).containsEntry("averageScore", BigDecimal.ZERO);
+        assertThat(summary).containsEntry("maxScore", new BigDecimal("100.00"));
+        assertThat(summary).containsEntry("minScore", new BigDecimal("80.00"));
+        when(gradeItemRepository.findByClassId(99L)).thenReturn(List.of());
+        assertThat(gradeController.summary(99L).getData()).containsEntry("averageScore", null).containsEntry("count", 0);
     }
 
     private void setField(Object target, String name, Object value) throws Exception {

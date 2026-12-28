@@ -24,6 +24,8 @@ import org.springframework.web.multipart.MultipartFile;
 @RestController
 @RequestMapping("/api/ai")
 public class AiController {
+    @org.springframework.beans.factory.annotation.Autowired private com.smartcourse.backend.service.ClassAccess access;
+    @org.springframework.beans.factory.annotation.Autowired private com.smartcourse.backend.service.TeachingScope scope;
 
     private final AiResultRepository aiResultRepository;
     private final AiKnowledgeGraphService aiKnowledgeGraphService;
@@ -44,15 +46,8 @@ public class AiController {
 
     @PostMapping("/knowledge-extract")
     public ApiResponse<AiResult> extractKnowledge(@RequestBody KnowledgeExtractRequest request) {
-        AiResult result = new AiResult();
-        result.setResultType("KNOWLEDGE_EXTRACT");
-        result.setTargetType("RESOURCE");
-        result.setTargetId(request.resourceId());
-        result.setResultJson("{\"candidates\":[]}");
-        result.setStatus("PENDING");
-        result.setCreatedAt(LocalDateTime.now());
-        result.setUpdatedAt(LocalDateTime.now());
-        return ApiResponse.success(aiResultRepository.save(result));
+        scope.readResource(request.resourceId());
+        throw new BusinessException(501,"此通用功能尚未启用，请使用对应业务页面。");
     }
 
     @PostMapping("/knowledge-graph-draft")
@@ -74,34 +69,25 @@ public class AiController {
     public ApiResponse<AiResult> getResult(@PathVariable Long resultId) {
         AiResult result = aiResultRepository.findById(resultId)
                 .orElseThrow(() -> new BusinessException(7001, "AI 结果不存在"));
+        if (result.getResultType()!=null&&result.getResultType().startsWith("ADVICE"))
+            throw new BusinessException(403,"请从相应的业务页面查看建议");
+        if ("RESOURCE".equals(result.getTargetType())) scope.readResource(result.getTargetId());
+        else if (result.getClassId() != null) access.manage(result.getClassId());
+        else throw new BusinessException(403, "该记录尚未关联可管理的教学班");
         return ApiResponse.success(result);
     }
 
     @PostMapping("/recommendations")
     public ApiResponse<AiResult> createRecommendations(@RequestBody RecommendationRequest request) {
-        AiResult result = new AiResult();
-        result.setResultType("RECOMMENDATION");
-        result.setClassId(request.classId());
-        result.setStudentId(request.studentId());
-        result.setTargetType("STUDENT");
-        result.setTargetId(request.studentId());
-        result.setResultJson("{\"recommendations\":[]}");
-        result.setStatus("SUCCEEDED");
-        result.setCreatedAt(LocalDateTime.now());
-        result.setUpdatedAt(LocalDateTime.now());
-        return ApiResponse.success(aiResultRepository.save(result));
+        access.read(request.classId());
+        if (!access.isTeacher()) access.self(request.studentId());
+        access.studentIn(request.classId(), request.studentId());
+        throw new BusinessException(501,"此通用功能尚未启用，请使用对应业务页面。");
     }
 
     @PostMapping("/review")
     public ApiResponse<AiResult> review(@RequestBody AiReviewRequest request) {
-        AiResult result = new AiResult();
-        result.setResultType("REVIEW");
-        result.setTargetType(request.targetType());
-        result.setTargetId(request.targetId());
-        result.setResultJson("{\"suggestedScore\":0,\"feedback\":\"\"}");
-        result.setStatus("PENDING");
-        result.setCreatedAt(LocalDateTime.now());
-        result.setUpdatedAt(LocalDateTime.now());
-        return ApiResponse.success(aiResultRepository.save(result));
+        scope.reviewClass(request.targetType(),request.targetId());
+        throw new BusinessException(501,"此通用功能尚未启用，请使用对应业务页面。");
     }
 }

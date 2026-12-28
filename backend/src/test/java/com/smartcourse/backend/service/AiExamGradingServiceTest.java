@@ -23,21 +23,26 @@ import org.springframework.test.util.ReflectionTestUtils;
 class AiExamGradingServiceTest {
 
     @Test
-    void generateSuggestionsUsesWorkflowAndClampsScoreToQuestionMaxScore() {
+    void generateSuggestionsUsesWorkflowAndRejectsScoreAboveQuestionMaxScore() {
         DifyGatewayService difyGatewayService = mock(DifyGatewayService.class);
         ExamAttemptRepository examAttemptRepository = mock(ExamAttemptRepository.class);
         ExamPaperRepository examPaperRepository = mock(ExamPaperRepository.class);
         ExamPaperQuestionRepository examPaperQuestionRepository = mock(ExamPaperQuestionRepository.class);
         QuestionRepository questionRepository = mock(QuestionRepository.class);
         AiExamGradingService service = new AiExamGradingService(
-                difyGatewayService,
+                TestAiRouter.router(difyGatewayService), TestAiRouter.history(),
                 examAttemptRepository,
                 examPaperRepository,
                 examPaperQuestionRepository,
                 questionRepository
         );
-        ReflectionTestUtils.setField(service, "difyBaseUrl", "http://localhost/v1");
-        ReflectionTestUtils.setField(service, "difyExamGradingWorkflowKey", "app-grade-key");
+        var scope=mock(TeachingScope.class);
+        var task=new com.smartcourse.backend.entity.LearningTask();task.setClassId(3L);
+        when(scope.manage(9L)).thenReturn(task);
+        ReflectionTestUtils.setField(service,"scope",scope);
+        ReflectionTestUtils.setField(service,"publications",mock(ExamPublicationService.class));
+        TestAiRouter.set(service, "dify.base-url", "http://localhost/v1");
+        TestAiRouter.set(service, "dify.exam-grading-workflow-key", "app-grade-key");
 
         ExamAttempt attempt = new ExamAttempt();
         attempt.setId(31L);
@@ -83,8 +88,13 @@ class AiExamGradingServiceTest {
         )).thenReturn("""
                 {"questions":[{"questionId":11,"score":8,"comment":"覆盖了部分关键点","analysis":"有顺序存储和访问描述"}],
                  "overallComment":"建议教师复核"}
+                ""","""
+                {"questions":[{"questionId":11,"score":5,"comment":"覆盖了部分关键点","analysis":"有顺序存储和访问描述"}],
+                 "overallComment":"建议教师复核"}
                 """);
 
+        org.assertj.core.api.Assertions.assertThatThrownBy(()->service.generateSuggestions(31L))
+                .isInstanceOf(com.smartcourse.backend.common.BusinessException.class);
         Map<String, Object> result = service.generateSuggestions(31L);
 
         @SuppressWarnings("unchecked")

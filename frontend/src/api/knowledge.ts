@@ -1,5 +1,15 @@
 import request from './request'
 
+export type KnowledgeStatus = 'CONFIRMED' | 'DRAFT' | 'DISABLED'
+export type KnowledgeCounts = Record<'questions' | 'resources' | 'tasks' | 'papers', number>
+export type KnowledgeAssociations = Record<keyof KnowledgeCounts, { id: number; title: string; kind?: string; classId?: number | null }[]>
+export interface KnowledgeFilter {
+  catalogNodeId?: number
+  keyword?: string
+  status?: KnowledgeStatus
+  difficulty?: string
+}
+
 export interface KnowledgeNodeRecord {
   id: number
   courseId: number
@@ -11,7 +21,7 @@ export interface KnowledgeNodeRecord {
   level: number
   parentId?: number | null
   sourceType?: string
-  status?: string
+  status: KnowledgeStatus
 }
 
 export interface KnowledgeEdgeRecord {
@@ -26,6 +36,7 @@ export interface KnowledgeEdgeRecord {
 export interface KnowledgeGraphData {
   nodes: KnowledgeNodeRecord[]
   edges: KnowledgeEdgeRecord[]
+  counts: Record<number, KnowledgeCounts>
 }
 
 export interface AiKnowledgeGraphDraftNode {
@@ -49,35 +60,51 @@ export interface AiKnowledgeGraphDraft {
   edges: AiKnowledgeGraphDraftEdge[]
 }
 
+export function saveKnowledgeDraft(courseId: number, catalogNodeId: number, draft: AiKnowledgeGraphDraft) {
+  return request.post<unknown, { data: Record<string, number> }>('/api/knowledge/drafts', { courseId, catalogNodeId, draft })
+}
+
+export function initializeKnowledge() {
+  return request.post<unknown, { data: { addedNodes: number; addedEdges: number; version: number } }>('/api/knowledge/initialize')
+}
+
 export function getKnowledgeGraph(courseId?: number) {
   return request.get<any, { code: number; data: KnowledgeGraphData }>('/api/knowledge/graph', {
     params: courseId ? { courseId } : undefined,
   })
 }
 
-export function createKnowledgeNode(data: {
+export function getKnowledgeNodes(params?: KnowledgeFilter) {
+  return request.get<unknown, { data: KnowledgeNodeRecord[] }>('/api/knowledge/nodes', { params })
+}
+
+export function getKnowledgeNode(nodeId: number) {
+  return request.get<unknown, { data: KnowledgeNodeRecord }>(`/api/knowledge/nodes/${nodeId}`)
+}
+
+export function getKnowledgeAssociations(nodeId: number) {
+  return request.get<unknown, { code: number; data: KnowledgeAssociations }>(`/api/knowledge/nodes/${nodeId}/associations`)
+}
+
+export interface KnowledgeInput {
+  status?: KnowledgeStatus
+  prerequisiteIds?: number[]
+  relatedIds?: number[]
   courseId: number
-  catalogNodeId?: number
+  catalogNodeId: number
   nodeName: string
   nodeCode?: string
   description?: string
   difficulty: string
-  level: number
-  parentId?: number
-}) {
+  level?: number
+  parentId?: number | null
+}
+
+export function createKnowledgeNode(data: KnowledgeInput) {
   return request.post<any, { code: number; data: KnowledgeNodeRecord }>('/api/knowledge/nodes', data)
 }
 
-export function updateKnowledgeNode(nodeId: number, data: {
-  courseId?: number
-  catalogNodeId?: number
-  nodeName?: string
-  nodeCode?: string
-  description?: string
-  difficulty?: string
-  level?: number
-  parentId?: number
-}) {
+export function updateKnowledgeNode(nodeId: number, data: Partial<KnowledgeInput>) {
   return request.put<any, { code: number; data: KnowledgeNodeRecord }>(`/api/knowledge/nodes/${nodeId}`, data)
 }
 
@@ -120,6 +147,11 @@ export function generateKnowledgeGraphDraft(courseId: number) {
   return request.post<any, { code: number; data: AiKnowledgeGraphDraft }>(
     '/api/ai/knowledge-graph-draft',
     { courseId },
-    { skipGlobalErrorMessage: true },
+    { timeout: 195000, skipGlobalErrorMessage: true },
   )
+}
+
+export function linkKnowledgeChapter(nodeId: number, catalogNodeId: number | null, previousId?: number | null) {
+  return request.put<unknown, { data: KnowledgeNodeRecord }>('/api/knowledge/nodes/' + nodeId + '/chapter',
+    { catalogNodeId, previousId: previousId ?? null })
 }

@@ -1,6 +1,9 @@
 import request from './request'
 
 export interface ExamQuestion {
+  deleted?: boolean
+  knowledgeNodeIds?: number[]
+  validKnowledgeNodeIds?: number[]
   id: number
   questionType: string
   stem: string
@@ -14,6 +17,11 @@ export interface ExamQuestion {
 }
 
 export interface ExamPaperDetail {
+  revision?: number
+  status?: string
+  hasContentSnapshot?: boolean
+  hasSnapshot?: boolean
+  knowledgeNodeIds?: number[]
   id: number
   classId: number | null
   taskId?: number
@@ -30,7 +38,7 @@ export interface ExamPaperDetail {
 }
 
 export interface CreatePaperPayload {
-  classId: number
+  classId?: number
   paperTitle: string
   totalScore: number
   durationMinutes: number
@@ -62,6 +70,7 @@ export function getExamPaperByTask(taskId: number) {
 
 
 export interface ExamAttempt {
+  saveRevision?: number
   id: number
   taskId: number
   paperId: number
@@ -83,10 +92,9 @@ export function submitExamPaper(paperId: number, data: { taskId: number; student
 }
 
 export interface GradeExamAttemptPayload {
-  objectiveScore: number
-  subjectiveScore: number
-  totalScore: number
-  answers: Array<{ questionId: number; answer: string; score?: number; maxScore: number; correct?: boolean; objective: boolean }>
+  revision?: number
+  finish: boolean
+  answers: Array<{ questionId: number; score?: number; comment?: string }>
 }
 
 export function gradeExamAttempt(attemptId: number, data: GradeExamAttemptPayload) {
@@ -106,6 +114,12 @@ export interface AiExamGradingResult {
   overallComment?: string
 }
 
-export function aiGradeExamAttempt(attemptId: number) {
-  return request.post<any, { code: number; data: AiExamGradingResult }>(`/api/exam-attempts/${attemptId}/ai-grade`, {}, { skipGlobalErrorMessage: true })
+export function aiGradeExamAttempt(attemptId: number, regenerate = false, signal?: AbortSignal) {
+  return request.post<any, { code: number; data: AiExamGradingResult }>(`/api/exam-attempts/${attemptId}/ai-grade`, {}, {
+    timeout: 195000, params: { regenerate }, signal, skipGlobalErrorMessage: true,
+  })
+}
+
+export function savedAiExamGradingResult(attemptId: number) {
+  return request.get<any, { code: number; data: Partial<AiExamGradingResult> }>(`/api/exam-attempts/${attemptId}/ai-grade`, { skipGlobalErrorMessage: true })
 }

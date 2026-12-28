@@ -1,6 +1,7 @@
 import request from './request'
 
 export interface TeachingClass {
+  courseId?: number
   id: number
   teacherId: number
   className: string
@@ -73,7 +74,7 @@ export interface CreateClassRequest {
   teacherId?: number
   className: string
   semester: string
-  courseName: string
+  courseName?: string
   courseCode?: string
   department?: string
   credit?: number
@@ -123,13 +124,25 @@ export function deleteClass(classId: number) {
   return request.delete<any, { code: number; data: null }>(`/api/classes/${classId}`, { skipGlobalErrorMessage: true })
 }
 
+export interface FoundationClass {
+  id: number
+  foundationClassId: number
+  className: string
+  school: string
+  college: string
+  major: string
+  grade: string
+  studentCount: number
+}
+
 export function getImportedClasses() {
-  return request.get<any, { code: number; data: TeachingClass[] }>('/api/classes/imported')
+  return request.get<any, { code: number; data: FoundationClass[] }>('/api/classes/imported')
 }
 
 export interface StudentSearchResult {
   id: number
-  foundationStudentId?: number
+  foundationStudentId: number
+  className: string
   boundUserId?: number | null
   name: string
   studentNo: string
@@ -142,4 +155,8 @@ export interface StudentSearchResult {
 
 export function searchAllStudents(keyword?: string) {
   return request.get<any, { code: number; data: StudentSearchResult[] }>('/api/teacher/students/search-all', { params: { keyword: keyword || '' } })
+}
+
+export function archiveClass(classId: number) {
+  return request.put('/api/classes/' + classId + '/archive')
 }

@@ -47,6 +47,25 @@ public class QaWebSocketHandler extends TextWebSocketHandler {
             throw new NullPointerException("message type is required");
         }
         if (type == MessageType.JOIN) {
+            var principal = session.getPrincipal();
+            Long meetingId = wsMessage.getMeetingId();
+            QaMeeting meeting = meetingId == null ? null : qaMeetingRepository.findById(meetingId)
+                    .filter(item -> !Boolean.TRUE.equals(item.getDeleted())).orElse(null);
+            if (principal == null || meeting == null || roomManager.getMeetingId(session) != null) {
+                session.close(CloseStatus.POLICY_VIOLATION);
+                return;
+            }
+            String user = principal.getName();
+            if (meeting.getStudentId() != null && user.equals(meeting.getStudentId().toString())) {
+                wsMessage.setSenderId(meeting.getStudentId());
+                wsMessage.setSenderType("STUDENT");
+            } else if (meeting.getTeacherId() != null && user.equals(meeting.getTeacherId().toString())) {
+                wsMessage.setSenderId(meeting.getTeacherId());
+                wsMessage.setSenderType("TEACHER");
+            } else {
+                session.close(CloseStatus.POLICY_VIOLATION);
+                return;
+            }
             handleJoin(session, wsMessage);
         } else if (type == MessageType.LEAVE) {
             handleLeave(session, wsMessage);

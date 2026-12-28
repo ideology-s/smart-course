@@ -19,7 +19,7 @@ public final class ApiRequests {
     }
     public record LoginRequest(
             @Schema(description = "账号", example = "teacher001") String username,
-            @Schema(description = "密码", example = "123456") String password
+            @Schema(description = "密码", example = "<LOCAL_PASSWORD>") String password
     ) {
     }
 
@@ -29,9 +29,9 @@ public final class ApiRequests {
             @Schema(description = "学号，学生注册必填", example = "student001") String studentNo,
             @Schema(description = "教师工号，教师注册可填", example = "teacher001") String teacherNo,
             @Schema(description = "邮箱", example = "student001@example.com") String email,
-            @Schema(description = "邮箱验证码", example = "123456") String code,
-            @Schema(description = "密码", example = "123456") String password,
-            @Schema(description = "确认密码", example = "123456") String confirmPassword,
+            @Schema(description = "邮箱验证码", example = "482910") String code,
+            @Schema(description = "密码", example = "<LOCAL_PASSWORD>") String password,
+            @Schema(description = "确认密码", example = "<LOCAL_PASSWORD>") String confirmPassword,
             @Schema(description = "真实姓名，可选；未传时使用学号/工号作为展示名", example = "张三") String realName
     ) {
     }
@@ -133,8 +133,16 @@ public final class ApiRequests {
             @Schema(description = "总分", example = "100") BigDecimal totalScore,
             @Schema(description = "成绩构成项，如平时成绩/课程考核") String scoreComponent,
             @Schema(description = "是否允许迟交", example = "true") Boolean allowLateSubmit,
-            @Schema(description = "状态：DRAFT、PUBLISHED、CLOSED", example = "PUBLISHED") String status
+            @Schema(description = "状态：DRAFT、PUBLISHED、CLOSED", example = "PUBLISHED") String status,
+            Integer videoThreshold,
+            java.util.Map<String,Object> gradingRubric
     ) {
+        public CreateTaskRequest(Long classId, Long catalogNodeId, Long creatorId, String taskTitle, String taskType, String description, List<Long> resourceIds, List<Long> knowledgeNodeIds, Long paperId, LocalDateTime startAt, LocalDateTime deadlineAt, String submitMethod, BigDecimal totalScore, String scoreComponent, Boolean allowLateSubmit, String status, Integer videoThreshold) {
+            this(classId, catalogNodeId, creatorId, taskTitle, taskType, description, resourceIds, knowledgeNodeIds, paperId, startAt, deadlineAt, submitMethod, totalScore, scoreComponent, allowLateSubmit, status, videoThreshold, null);
+        }
+        public CreateTaskRequest(Long classId, Long catalogNodeId, Long creatorId, String taskTitle, String taskType, String description, List<Long> resourceIds, List<Long> knowledgeNodeIds, Long paperId, LocalDateTime startAt, LocalDateTime deadlineAt, String submitMethod, BigDecimal totalScore, String scoreComponent, Boolean allowLateSubmit, String status) {
+            this(classId, catalogNodeId, creatorId, taskTitle, taskType, description, resourceIds, knowledgeNodeIds, paperId, startAt, deadlineAt, submitMethod, totalScore, scoreComponent, allowLateSubmit, status,null);
+        }
     }
 
     public record SubmitTaskRequest(
@@ -155,7 +163,7 @@ public final class ApiRequests {
     public record CreateQuestionRequest(
             @Schema(description = "班级 ID", example = "1") Long classId,
             @Schema(description = "课程目录节点 ID") Long catalogNodeId,
-            @Schema(description = "题型：SINGLE、MULTIPLE、FILL、SHORT、CODING", example = "SINGLE") String questionType,
+            @Schema(description = "题型：SINGLE、MULTIPLE、JUDGE、FILL、SHORT、CODING", example = "SINGLE") String questionType,
             @Schema(description = "题干", example = "Python 中用于定义函数的关键字是？") String stem,
             @Schema(description = "选项，仅选择题需要，格式如 [\"A. def\", \"B. function\", \"C. class\", \"D. lambda\"]") List<String> options,
             @Schema(description = "标准答案，单选填 \"A\"，多选填 \"AB\"，填空填具体值", example = "A") String answer,
@@ -239,17 +247,17 @@ public final class ApiRequests {
     }
 
     public record ChangePasswordRequest(
-            @Schema(description = "当前密码", example = "123456") String oldPassword,
-            @Schema(description = "新密码", example = "654321") String newPassword,
-            @Schema(description = "确认新密码", example = "654321") String confirmPassword
+            @Schema(description = "当前密码", example = "<LOCAL_PASSWORD>") String oldPassword,
+            @Schema(description = "新密码", example = "<LOCAL_PASSWORD>") String newPassword,
+            @Schema(description = "确认新密码", example = "<LOCAL_PASSWORD>") String confirmPassword
     ) {
     }
 
     public record ResetPasswordRequest(
             @Schema(description = "邮箱", example = "student001@example.com") String email,
-            @Schema(description = "邮箱验证码", example = "123456") String code,
-            @Schema(description = "新密码", example = "654321") String password,
-            @Schema(description = "确认新密码", example = "654321") String confirmPassword
+            @Schema(description = "邮箱验证码", example = "482910") String code,
+            @Schema(description = "新密码", example = "<LOCAL_PASSWORD>") String password,
+            @Schema(description = "确认新密码", example = "<LOCAL_PASSWORD>") String confirmPassword
     ) {
     }
     public record UpdateProfileRequest(
@@ -280,7 +288,7 @@ public final class ApiRequests {
             @Schema(description = "学院", example = "软件学院") String college,
             @Schema(description = "专业", example = "软件工程") String major,
             @Schema(description = "班级 ID，可选；传入后自动加入班级") Long classId,
-            @Schema(description = "初始密码，可选；默认 123456") String password
+            @Schema(description = "初始密码可选，缺省时系统安全生成并仅返回一次") String password
     ) {
     }
 
@@ -332,8 +340,12 @@ public final class ApiRequests {
             @Schema(description = "总分") BigDecimal totalScore,
             @Schema(description = "成绩构成项，如平时成绩/课程考核") String scoreComponent,
             @Schema(description = "是否允许迟交") Boolean allowLateSubmit,
-            @Schema(description = "状态") String status
+            @Schema(description = "状态") String status,
+            java.util.Map<String,Object> gradingRubric
     ) {
+        public UpdateTaskRequest(Long catalogNodeId, String taskTitle, String taskType, String description, List<Long> resourceIds, List<Long> knowledgeNodeIds, Long paperId, LocalDateTime startAt, LocalDateTime deadlineAt, String submitMethod, BigDecimal totalScore, String scoreComponent, Boolean allowLateSubmit, String status) {
+            this(catalogNodeId, taskTitle, taskType, description, resourceIds, knowledgeNodeIds, paperId, startAt, deadlineAt, submitMethod, totalScore, scoreComponent, allowLateSubmit, status, null);
+        }
     }
 
     public record UpdateQuestionRequest(

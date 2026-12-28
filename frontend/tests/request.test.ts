@@ -83,10 +83,12 @@ describe('request interceptors', () => {
 
     await expect(axiosState.requestRejected!(new Error('request failed'))).rejects.toThrow('request failed')
 
-    expect(axiosState.responseFulfilled!({ data: { code: 200, data: { id: 1 } } }))
+    expect(axiosState.responseFulfilled!({ config: {}, data: { code: 200, data: { id: 1 } } }))
       .toEqual({ code: 200, data: { id: 1 } })
-    expect(axiosState.responseFulfilled!({ data: { code: 0, data: 'ok' } }))
+    expect(axiosState.responseFulfilled!({ config: {}, data: { code: 0, data: 'ok' } }))
       .toEqual({ code: 0, data: 'ok' })
+    const attachment = { config: { responseType: 'blob' }, data: new Blob(['report']) }
+    expect(axiosState.responseFulfilled!(attachment)).toBe(attachment)
 
     await expect(axiosState.responseFulfilled!({
       data: { code: 400, message: 'bad request' },
@@ -147,5 +149,37 @@ describe('request interceptors', () => {
     expect(localStorage.getItem('user')).toBeNull()
     expect(sessionStorage.getItem('token')).toBeNull()
     expect(sessionStorage.getItem('user')).toBeNull()
+  })
+
+  it.each(['http', 'business'])('expires silent %s requests and clears both role scopes', async (kind) => {
+    await loadRequestModule()
+    sessionStorage.setItem('token', 'expired')
+    sessionStorage.setItem('user', '{"id":71}')
+    sessionStorage.setItem('teaching-scope-71', '学期|88')
+    sessionStorage.setItem('wenshu-student-class', '{"userId":71,"classId":88}')
+    const config = { skipGlobalErrorMessage: true, headers: { Authorization: 'Bearer expired' } }
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const result = kind === 'business'
+        ? axiosState.responseFulfilled!({ config, data: { code: 401 } })
+        : axiosState.responseRejected!({ config, response: { status: 401 } })
+      await expect(result).rejects.toBeDefined()
+    } finally {
+      consoleError.mockRestore()
+    }
+    expect(sessionStorage.getItem('token')).toBeNull()
+    expect(sessionStorage.getItem('user')).toBeNull()
+    expect(sessionStorage.getItem('teaching-scope-71')).toBeNull()
+    expect(sessionStorage.getItem('wenshu-student-class')).toBeNull()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+  })
+
+  it('does not invalidate a new session on a late error from the previous account', async () => {
+    await loadRequestModule()
+    localStorage.setItem('token', 'current')
+    const config = { headers: { Authorization: 'Bearer previous' } }
+    const error = { config, response: { status: 401 } }
+    await expect(axiosState.responseRejected!(error)).rejects.toBe(error)
+    expect(localStorage.getItem('token')).toBe('current')
   })
 })

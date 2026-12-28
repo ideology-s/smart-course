@@ -110,8 +110,8 @@ class ResourceControllerTest {
         teacher.setRealName("王老师");
 
         when(courseResourceRepository.findAll()).thenReturn(List.of(resource));
-        when(teachingClassRepository.findById(4L)).thenReturn(Optional.of(teachingClass));
-        when(userRepository.findByIdAndDeletedFalse(2L)).thenReturn(Optional.of(teacher));
+        when(teachingClassRepository.findAllById(List.of(4L))).thenReturn(List.of(teachingClass));
+        when(userRepository.findAllById(List.of(2L))).thenReturn(List.of(teacher));
 
         ApiResponse<PageResult<CourseResource>> response = controller.listResources(null, null, null, 1, 10);
 
@@ -155,7 +155,9 @@ class ResourceControllerTest {
         otherTeacherResource.setFileName("other.pdf");
 
         when(teachingClassRepository.findByTeacherIdAndDeletedFalse(2L)).thenReturn(List.of(ownClass));
-        when(courseResourceRepository.findAll()).thenReturn(List.of(ownResource, otherTeacherResource));
+        ControllerSecurityFixtures.teacher(controller, 2L, 10L);
+        when(courseResourceRepository.findByClassIdInAndDeletedFalse(java.util.Set.of(10L)))
+                .thenReturn(List.of(ownResource, otherTeacherResource));
 
         PageResult<CourseResource> page = controller
                 .listResources("Bearer user-2", null, null, null, 1, 10)
@@ -207,7 +209,21 @@ class ResourceControllerTest {
 
         when(userRepository.findByIdAndDeletedFalse(8L)).thenReturn(Optional.of(student));
         when(classStudentRepository.findByStudentIdAndDeletedFalse(8L)).thenReturn(List.of(relation));
-        when(courseResourceRepository.findAll()).thenReturn(List.of(ownClassResource, otherClassResource));
+        var access = mock(com.smartcourse.backend.service.ClassAccess.class);
+        when(access.classIds()).thenReturn(java.util.Set.of(10L));
+        ReflectionTestUtils.setField(controller, "access", access);
+        CourseResource hiddenChapterResource = new CourseResource();
+        hiddenChapterResource.setId(203L);
+        hiddenChapterResource.setClassId(10L);
+        hiddenChapterResource.setCatalogNodeId(22L);
+        var course = mock(com.smartcourse.backend.service.PythonCourseService.class);
+        when(course.chapterPublished(22L)).thenReturn(false);
+        var scope = new com.smartcourse.backend.service.TeachingScope(access, course,
+                mock(com.smartcourse.backend.repository.LearningTaskRepository.class),
+                mock(com.smartcourse.backend.repository.ExamPaperRepository.class), courseResourceRepository);
+        ReflectionTestUtils.setField(controller, "scope", scope);
+        when(courseResourceRepository.findByClassIdInAndDeletedFalse(java.util.Set.of(10L)))
+                .thenReturn(List.of(ownClassResource, otherClassResource, hiddenChapterResource));
 
         PageResult<CourseResource> page = controller
                 .listResources("Bearer user-8", null, null, null, 1, 10)
@@ -230,6 +246,13 @@ class ResourceControllerTest {
                 teachingClassRepository,
                 userRepository
         );
+        var courses = mock(com.smartcourse.backend.service.PythonCourseService.class);
+        ControllerSecurityFixtures.bindings(controller, mock(com.smartcourse.backend.repository.QuestionKnowledgeRepository.class));
+        var access = org.mockito.Mockito.spy(new com.smartcourse.backend.service.ClassAccess(
+                teachingClassRepository, mock(ClassStudentRepository.class), courses));
+        org.mockito.Mockito.doReturn(2L).when(access).teacherId();
+        when(courses.active(any())).thenReturn(true);
+        ReflectionTestUtils.setField(controller, "access", access);
         Path uploadDir = Files.createTempDirectory("smart-course-resource-auth-test");
         ReflectionTestUtils.setField(controller, "uploadDir", uploadDir.toString());
 
@@ -238,7 +261,7 @@ class ResourceControllerTest {
         ownClass.setTeacherId(2L);
         ownClass.setClassType("NORMAL");
 
-        when(teachingClassRepository.findByTeacherIdAndDeletedFalse(2L)).thenReturn(List.of(ownClass));
+        when(teachingClassRepository.findById(10L)).thenReturn(Optional.of(ownClass));
         when(courseResourceRepository.save(any(CourseResource.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         MockMultipartFile file = new MockMultipartFile(
@@ -281,6 +304,6 @@ class ResourceControllerTest {
                 true,
                 forbiddenFile
         )).isInstanceOf(BusinessException.class)
-                .hasMessageContaining("无权操作该教学班");
+                .hasMessageContaining("无权访问该数据");
     }
 }

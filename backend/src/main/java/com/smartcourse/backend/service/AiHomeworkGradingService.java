@@ -1,7 +1,6 @@
 package com.smartcourse.backend.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartcourse.backend.common.BusinessException;
 import com.smartcourse.backend.entity.LearningTask;
@@ -9,10 +8,6 @@ import com.smartcourse.backend.entity.TaskSubmission;
 import com.smartcourse.backend.repository.LearningTaskRepository;
 import com.smartcourse.backend.repository.TaskSubmissionRepository;
 import java.math.BigDecimal;
-import java.net.URI;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
@@ -34,36 +29,26 @@ public class AiHomeworkGradingService {
             {"score":80,"comment":"总体评语","analysis":"评分依据","improvements":["改进建议"]}
             """;
 
-    private final DifyGatewayService difyGatewayService;
+    private final AiRouter router;
+    private final AiSuggestions history;
     private final TaskSubmissionRepository taskSubmissionRepository;
     private final LearningTaskRepository learningTaskRepository;
-
-    @Value("${dify.base-url:http://localhost/v1}")
-    private String difyBaseUrl;
-
-    @Value("${dify.homework-grading-workflow-key:}")
-    private String difyHomeworkGradingWorkflowKey;
-
-    @Value("${smart-course.public-base-url:http://host.docker.internal:8080}")
-    private String publicBaseUrl;
 
     @Value("${file.upload-dir:uploads}")
     private String uploadDir;
 
     public AiHomeworkGradingService(
-            DifyGatewayService difyGatewayService,
+            AiRouter router, AiSuggestions history,
             TaskSubmissionRepository taskSubmissionRepository,
             LearningTaskRepository learningTaskRepository
     ) {
-        this.difyGatewayService = difyGatewayService;
+        this.router = router;
+        this.history=history;
         this.taskSubmissionRepository = taskSubmissionRepository;
         this.learningTaskRepository = learningTaskRepository;
     }
 
     public Map<String, Object> generateSuggestion(Long submissionId) {
-        if (difyHomeworkGradingWorkflowKey == null || difyHomeworkGradingWorkflowKey.isBlank()) {
-            throw new BusinessException(500, "AI 作业批改工作流未配置");
-        }
         TaskSubmission submission = taskSubmissionRepository.findById(submissionId)
                 .orElseThrow(() -> new BusinessException(404, "提交记录不存在"));
         LearningTask task = learningTaskRepository.findById(submission.getTaskId())
@@ -72,241 +57,45 @@ public class AiHomeworkGradingService {
             throw new BusinessException(400, "当前任务不是作业类型");
         }
 
-        String raw = difyGatewayService.runWorkflow(difyBaseUrl, difyHomeworkGradingWorkflowKey, buildWorkflowInputs(task, submission));
-        return parseSuggestion(raw, task.getTotalScore());
+        if(task.getTotalScore()==null||task.getTotalScore().signum()<=0)throw new BusinessException(400,"请先核对作业满分。");
+        var file=AiDocuments.load(uploadDir,submission);
+        String body=java.util.Objects.toString(submission.getSubmitText(),"").strip();
+        if(file==null&&body.isEmpty())throw AiErrors.file();
+        Map<String,Object> input=new LinkedHashMap<>();
+        input.put("taskTitle",task.getTaskTitle());
+        input.put("requirement",stripMeta(task.getDescription()));
+        input.put("totalScore",task.getTotalScore());
+        input.put("submitText",body);
+        String scope="提交正文";
+        if(file!=null){
+            boolean nativeUpload=router.provider(AiScene.HOMEWORK)==AiRouter.Provider.DIFY;
+            if(nativeUpload)input.put("attachmentName",file.name());
+            if(!nativeUpload&&!file.binary())input.put("attachmentExtractedText",file.text());
+            scope=nativeUpload?"提交正文及工作流附件":file.binary()?"提交正文及原始图片或 PDF":"提交正文及附件可提取文字（不含嵌入图片）";
+        }
+        input.put("analysisScope",scope);
+        String context=toJson(input);
+        String version=AiSuggestions.digest("homework-v1"+SYSTEM_PROMPT,context,file);
+        return history.resolve(AiScene.HOMEWORK,task.getClassId(),submission.getStudentId(),submissionId,version,()->{
+            var result=parseSuggestion(router.generate(AiScene.HOMEWORK,SYSTEM_PROMPT,context,file,null),task.getTotalScore());
+            result.put("analysisScope",input.get("analysisScope"));
+            return result;
+        });
     }
 
-    private Map<String, Object> buildWorkflowInputs(LearningTask task, TaskSubmission submission) {
-        Map<String, Object> inputs = new LinkedHashMap<>();
-        inputs.put("system_prompt", SYSTEM_PROMPT);
-        inputs.put("homework_context", buildHomeworkContext(task, submission));
-        String fileName = submission.getSubmitFileName();
-        String fileUrl = submission.getSubmitFileUrl();
-        String attachmentMode = "NONE";
-        Path imagePath = resolveLocalAttachmentPath(fileName, fileUrl, AttachmentKind.IMAGE);
-        if (imagePath != null) {
-            String uploadFileId = difyGatewayService.uploadFile(
-                    difyBaseUrl,
-                    difyHomeworkGradingWorkflowKey,
-                    imagePath,
-                    fileName,
-                    "smart-course-teacher"
-            );
-            inputs.put("homework_file", Map.of(
-                    "type", "image",
-                    "transfer_method", "local_file",
-                    "upload_file_id", uploadFileId
-            ));
-            attachmentMode = "homework_file";
-        }
-        Path documentPath = resolveLocalAttachmentPath(fileName, fileUrl, AttachmentKind.DOCUMENT);
-        if (documentPath != null) {
-            String uploadFileId = difyGatewayService.uploadFile(
-                    difyBaseUrl,
-                    difyHomeworkGradingWorkflowKey,
-                    documentPath,
-                    fileName,
-                    "smart-course-teacher"
-            );
-            inputs.put("homework_file_word", Map.of(
-                    "type", "document",
-                    "transfer_method", "local_file",
-                    "upload_file_id", uploadFileId
-            ));
-            attachmentMode = "homework_file_word";
-            log.info("AI homework grading submission {} attachment sent to Dify as {}", submission.getId(), attachmentMode);
-            return inputs;
-        }
-        if (isDocumentFile(fileName, fileUrl)) {
-            throw new BusinessException(500, "作业附件是 Word/PDF 文档，但后端未找到本地文件，无法传给 Dify 的 homework_file_word 变量。请确认后端已重启，且 file.upload-dir 指向实际 uploads 目录。");
-        }
-        String imageUrl = resolveImageUrl(fileName, fileUrl);
-        if (imagePath == null && !imageUrl.isBlank()) {
-            inputs.put("homework_file", Map.of(
-                    "type", "image",
-                    "transfer_method", "remote_url",
-                    "url", imageUrl
-            ));
-            attachmentMode = "homework_file(remote_url)";
-        }
-        log.info("AI homework grading submission {} attachment sent to Dify as {}", submission.getId(), attachmentMode);
-        return inputs;
-    }
-
-    private String buildHomeworkContext(LearningTask task, TaskSubmission submission) {
-        Map<String, Object> context = new LinkedHashMap<>();
-        context.put("taskId", task.getId());
-        context.put("submissionId", submission.getId());
-        context.put("studentId", submission.getStudentId());
-        context.put("taskTitle", task.getTaskTitle());
-        context.put("requirement", stripMeta(task.getDescription()));
-        context.put("submitMethod", task.getSubmitMethod());
-        context.put("totalScore", task.getTotalScore() == null ? BigDecimal.ZERO : task.getTotalScore());
-        context.put("submitText", trim(submission.getSubmitText(), 4000));
-        context.put("attachmentName", nullToEmpty(submission.getSubmitFileName()));
-        context.put("attachmentUrl", nullToEmpty(submission.getSubmitFileUrl()));
-        context.put("attachmentExtractedText", trim(extractTextFromExtraJson(submission.getSubmitExtraJson()), 4000));
-        context.put("submittedAt", submission.getSubmitAt() == null ? "" : submission.getSubmitAt().toString());
-        return toJson(context);
-    }
-
-    private String resolveImageUrl(String fileName, String fileUrl) {
-        if (!isImageFile(fileName, fileUrl)) {
-            return "";
-        }
-        String rawUrl = nullToEmpty(fileUrl).trim();
-        if (rawUrl.isBlank()) {
-            return "";
-        }
-        if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
-            return replaceLocalhostWithPublicBase(rawUrl);
-        }
-        String base = publicBaseUrl == null || publicBaseUrl.isBlank() ? "http://host.docker.internal:8080" : publicBaseUrl.trim();
-        while (base.endsWith("/")) {
-            base = base.substring(0, base.length() - 1);
-        }
-        String path = rawUrl.startsWith("/") ? rawUrl : "/" + rawUrl;
-        return base + path;
-    }
-
-    private Path resolveLocalAttachmentPath(String fileName, String fileUrl, AttachmentKind kind) {
-        if (!kind.matches(fileName, fileUrl)) {
-            return null;
-        }
-        String rawUrl = nullToEmpty(fileUrl).trim();
-        if (rawUrl.isBlank()) {
-            return null;
-        }
-        String pathPart = rawUrl;
-        if (pathPart.startsWith("http://") || pathPart.startsWith("https://")) {
-            try {
-                pathPart = URI.create(pathPart).getPath();
-            } catch (IllegalArgumentException exception) {
-                return null;
-            }
-        }
-        if (!pathPart.startsWith("/uploads/")) {
-            return null;
-        }
-        String relativePath = pathPart.substring("/uploads/".length()).replace("/", java.io.File.separator);
-        Path basePath = Paths.get(uploadDir).toAbsolutePath().normalize();
-        Path filePath = basePath.resolve(relativePath).normalize();
-        if (!filePath.startsWith(basePath) || !Files.exists(filePath)) {
-            return null;
-        }
-        return filePath;
-    }
-
-    private String replaceLocalhostWithPublicBase(String rawUrl) {
-        try {
-            URI uri = URI.create(rawUrl);
-            String host = uri.getHost();
-            if (!"localhost".equalsIgnoreCase(host) && !"127.0.0.1".equals(host)) {
-                return rawUrl;
-            }
-            String base = publicBaseUrl == null || publicBaseUrl.isBlank() ? "http://host.docker.internal:8080" : publicBaseUrl.trim();
-            while (base.endsWith("/")) {
-                base = base.substring(0, base.length() - 1);
-            }
-            String path = uri.getRawPath() == null ? "" : uri.getRawPath();
-            String query = uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery();
-            return base + path + query;
-        } catch (IllegalArgumentException exception) {
-            return rawUrl;
-        }
-    }
-
-    private Map<String, Object> parseSuggestion(String raw, BigDecimal maxScore) {
-        JsonNode root = parseJson(raw);
-        BigDecimal score = clampScore(scoreValue(root.path("score")), maxScore);
-
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("score", score);
-        result.put("maxScore", maxScore == null ? BigDecimal.ZERO : maxScore);
-        result.put("comment", root.path("comment").asText(root.path("reason").asText("")));
-        result.put("analysis", root.path("analysis").asText(""));
-        if (root.has("improvements")) {
-            result.put("improvements", MAPPER.convertValue(root.path("improvements"), Object.class));
-        }
+    static Map<String,Object> parseSuggestion(String raw,BigDecimal maxScore){
+        var root=AiOutput.object(raw);
+        Map<String,Object> result=new LinkedHashMap<>();
+        result.put("score",AiOutput.score(root,"score",maxScore));
+        result.put("maxScore",maxScore);
+        result.put("comment",AiOutput.text(root,"comment",2500));
+        result.put("analysis",AiOutput.text(root,"analysis",3600));
+        result.put("improvements",AiOutput.strings(root,"improvements",12));
         return result;
-    }
-
-    private static JsonNode parseJson(String raw) {
-        String content = raw == null ? "" : raw.trim();
-        if (content.startsWith("```")) {
-            content = content.replaceFirst("^```(?:json)?", "").replaceFirst("```$", "").trim();
-        }
-        int start = content.indexOf('{');
-        int end = content.lastIndexOf('}');
-        if (start >= 0 && end > start) {
-            content = content.substring(start, end + 1);
-        }
-        try {
-            return MAPPER.readTree(content);
-        } catch (JsonProcessingException exception) {
-            throw new BusinessException(500, "AI 作业批改返回内容不是合法 JSON");
-        }
-    }
-
-    private static BigDecimal scoreValue(JsonNode score) {
-        if (score.isNumber()) {
-            return score.decimalValue();
-        }
-        if (score.isTextual() && !score.asText().isBlank()) {
-            try {
-                return new BigDecimal(score.asText());
-            } catch (NumberFormatException ignored) {
-            }
-        }
-        return BigDecimal.ZERO;
-    }
-
-    private static BigDecimal clampScore(BigDecimal score, BigDecimal maxScore) {
-        BigDecimal safeScore = score == null ? BigDecimal.ZERO : score;
-        BigDecimal safeMax = maxScore == null ? BigDecimal.ZERO : maxScore;
-        if (safeScore.compareTo(BigDecimal.ZERO) < 0) {
-            return BigDecimal.ZERO;
-        }
-        if (safeMax.compareTo(BigDecimal.ZERO) > 0 && safeScore.compareTo(safeMax) > 0) {
-            return safeMax;
-        }
-        return safeScore;
-    }
-
-    private static String extractTextFromExtraJson(String json) {
-        if (json == null || json.isBlank()) {
-            return "";
-        }
-        try {
-            JsonNode root = MAPPER.readTree(json);
-            for (String field : java.util.List.of("text", "content", "extractedText", "ocrText")) {
-                String value = root.path(field).asText("");
-                if (!value.isBlank()) {
-                    return value;
-                }
-            }
-        } catch (JsonProcessingException ignored) {
-        }
-        return "";
-    }
-
-    private static boolean isImageFile(String fileName, String fileUrl) {
-        String value = (nullToEmpty(fileName) + " " + nullToEmpty(fileUrl)).toLowerCase();
-        return value.matches(".*\\.(png|jpe?g|gif|webp|bmp)(\\?.*)?$");
-    }
-
-    private static boolean isDocumentFile(String fileName, String fileUrl) {
-        String value = (nullToEmpty(fileName) + " " + nullToEmpty(fileUrl)).toLowerCase();
-        return value.matches(".*\\.(docx?|pdf|txt|md)(\\?.*)?$");
     }
 
     private static String stripMeta(String value) {
         return nullToEmpty(value).replaceAll("(?s)<!--TASK_META:.*?-->", "").trim();
-    }
-
-    private static String trim(String value, int maxLength) {
-        String text = nullToEmpty(value).replaceAll("\\s+", " ").trim();
-        return text.length() <= maxLength ? text : text.substring(0, maxLength) + "...";
     }
 
     private static String nullToEmpty(String value) {
@@ -321,20 +110,4 @@ public class AiHomeworkGradingService {
         }
     }
 
-    private enum AttachmentKind {
-        IMAGE {
-            @Override
-            boolean matches(String fileName, String fileUrl) {
-                return isImageFile(fileName, fileUrl);
-            }
-        },
-        DOCUMENT {
-            @Override
-            boolean matches(String fileName, String fileUrl) {
-                return isDocumentFile(fileName, fileUrl);
-            }
-        };
-
-        abstract boolean matches(String fileName, String fileUrl);
-    }
 }

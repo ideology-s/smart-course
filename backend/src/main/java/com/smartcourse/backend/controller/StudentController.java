@@ -1,6 +1,12 @@
 package com.smartcourse.backend.controller;
 
 import com.smartcourse.backend.common.ApiResponse;
+import com.smartcourse.backend.service.ClassAccess;
+import com.smartcourse.backend.service.GradeSource;
+import com.smartcourse.backend.service.GradebookService;
+import com.smartcourse.backend.service.PythonCourseService;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.web.bind.annotation.RequestParam;
 import com.smartcourse.backend.common.BusinessException;
 import com.smartcourse.backend.entity.ClassStudent;
 import com.smartcourse.backend.entity.CourseResource;
@@ -29,7 +35,6 @@ import com.smartcourse.backend.repository.TeachingClassRepository;
 import com.smartcourse.backend.repository.UserRepository;
 import com.smartcourse.backend.repository.VideoLearningLogRepository;
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -52,6 +57,12 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/student")
 public class StudentController {
+
+    @Autowired private ClassAccess access;
+    @Autowired private GradebookService gradebook;
+    @Autowired private com.smartcourse.backend.service.VideoInsights study;
+    @Autowired private com.smartcourse.backend.service.ExamPublicationService publications;
+    @Autowired private PythonCourseService courses;
 
     private final ClassStudentRepository classStudentRepository;
     private final TeachingClassRepository teachingClassRepository;
@@ -97,17 +108,23 @@ public class StudentController {
         this.studentProfileRepository = studentProfileRepository;
     }
 
+    public ApiResponse<Map<String, Object>> getContinueLearning(String authorization) {
+        return getContinueLearning(authorization, null);
+    }
+
     @GetMapping("/continue-learning")
     public ApiResponse<Map<String, Object>> getContinueLearning(
-            @RequestHeader(value = "Authorization", required = false) String authorization
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestParam(name = "classId", required = false) Long selectedClassId
     ) {
         Long studentId = parseUserId(authorization);
-        List<TeachingClass> classes = getStudentClasses(studentId);
+        List<TeachingClass> classes = selectedClasses(studentId, selectedClassId);
         if (classes.isEmpty()) {
             return ApiResponse.success(Map.of());
         }
 
-        List<VideoLearningLog> logs = videoLearningLogRepository.findByStudentId(studentId);
+        if(study!=null)return ApiResponse.success(study.resume(classes));
+        List<VideoLearningLog> logs = scopedVideoLogs(studentId, classes);
         Map<Long, TeachingClass> classMap = classes.stream()
                 .collect(Collectors.toMap(TeachingClass::getId, tc -> tc, (a, b) -> a));
 
@@ -168,7 +185,7 @@ public class StudentController {
         }
         int progress = totalDuration > 0 ? Math.min(100, Math.round(watchedDuration * 100.0f / totalDuration)) : 0;
 
-        Map<String, Object> courseInfo = parseJsonSafe(targetClass.getCourseInfoJson());
+        Map<String, Object> courseInfo = studentInfo(targetClass);
         String courseName = String.valueOf(courseInfo.getOrDefault("courseName", targetClass.getClassName()));
 
         Map<String, Object> result = new LinkedHashMap<>();
@@ -190,12 +207,21 @@ public class StudentController {
         List<TeachingClass> classes = getStudentClasses(studentId);
         List<Map<String, Object>> result = new ArrayList<>();
 
+        Set<Long> completed = examAttemptRepository.findByStudentId(studentId).stream()
+                .filter(a -> a.getSubmittedAt()!=null && ("SUBMITTED".equals(a.getStatus()) || "GRADED".equals(a.getStatus())))
+                .map(ExamAttempt::getTaskId).collect(Collectors.toSet());
+        taskSubmissionRepository.findByStudentIdAndDeletedFalse(studentId).stream()
+                .filter(s -> !Boolean.TRUE.equals(s.getDeleted()) && (courses==null || s.getSubmitAt()!=null))
+                .filter(s -> "GRADED".equals(s.getStatus()) || "SUBMITTED".equals(s.getStatus()) || "LATE".equals(s.getStatus()))
+                .map(TaskSubmission::getTaskId).forEach(completed::add);
+
         for (TeachingClass tc : classes) {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", tc.getId());
             item.put("className", tc.getClassName());
+            item.put("courseId", tc.getCourseId());
             item.put("semester", tc.getSemester());
-            Map<String, Object> parsedCourseInfo = parseJsonSafe(tc.getCourseInfoJson());
+            Map<String, Object> parsedCourseInfo = studentInfo(tc);
             Set<Long> publishedCatalogNodeIds = publishedCatalogNodeIds(parsedCourseInfo);
             item.put("courseInfo", withPublishedCatalogNodes(parsedCourseInfo));
             item.put("status", tc.getStatus());
@@ -211,20 +237,12 @@ public class StudentController {
             item.put("videoCount", videos.size());
 
             List<LearningTask> tasks = learningTaskRepository.findByClassIdAndDeletedFalse(tc.getId()).stream()
-                    .filter(task -> !"DRAFT".equals(task.getStatus()))
+                    .filter(task -> started(task))
                     .filter(task -> isVisibleCatalogItem(task.getCatalogNodeId(), publishedCatalogNodeIds))
                     .collect(Collectors.toList());
             item.put("taskCount", tasks.size());
 
-            List<TaskSubmission> submissions = new ArrayList<>();
-            for (LearningTask task : tasks) {
-                taskSubmissionRepository.findByTaskIdAndStudentId(task.getId(), studentId)
-                        .filter(s -> !Boolean.TRUE.equals(s.getDeleted()))
-                        .ifPresent(submissions::add);
-            }
-            long completedTasks = submissions.stream()
-                    .filter(s -> "GRADED".equals(s.getStatus()) || "SUBMITTED".equals(s.getStatus()))
-                    .count();
+            long completedTasks = tasks.stream().filter(t -> completed.contains(t.getId())).count();
             item.put("completedTasks", completedTasks);
 
             result.add(item);
@@ -252,25 +270,30 @@ public class StudentController {
     }
 
 
+    public ApiResponse<List<Map<String, Object>>> getMyTasks(String authorization) {
+        return getMyTasks(authorization, null);
+    }
+
     @GetMapping("/tasks")
     public ApiResponse<List<Map<String, Object>>> getMyTasks(
-            @RequestHeader(value = "Authorization", required = false) String authorization
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestParam(name = "classId", required = false) Long selectedClassId
     ) {
         Long studentId = parseUserId(authorization);
-        List<TeachingClass> classes = getStudentClasses(studentId);
+        List<TeachingClass> classes = selectedClasses(studentId, selectedClassId);
         List<Long> classIds = classes.stream().map(TeachingClass::getId).collect(Collectors.toList());
         Map<Long, TeachingClass> classMap = classes.stream()
                 .collect(Collectors.toMap(TeachingClass::getId, tc -> tc, (a, b) -> a));
         Map<Long, Set<Long>> publishedNodeIdsByClass = classes.stream()
                 .collect(Collectors.toMap(
                         TeachingClass::getId,
-                        tc -> publishedCatalogNodeIds(parseJsonSafe(tc.getCourseInfoJson())),
+                        tc -> publishedCatalogNodeIds(studentInfo(tc)),
                         (a, b) -> a
                 ));
         List<LearningTask> tasks = classIds.isEmpty()
                 ? List.of()
                 : learningTaskRepository.findByClassIdInAndDeletedFalse(classIds).stream()
-                        .filter(task -> !"DRAFT".equals(task.getStatus()))
+                        .filter(task -> started(task))
                         .filter(task -> isVisibleCatalogItem(
                                 task.getCatalogNodeId(),
                                 publishedNodeIdsByClass.getOrDefault(task.getClassId(), Set.of())
@@ -281,15 +304,21 @@ public class StudentController {
         Map<Long, ExamAttempt> attemptMap = examAttemptRepository.findByStudentId(studentId).stream()
                 .filter(attempt -> attempt.getTaskId() != null)
                 .collect(Collectors.toMap(ExamAttempt::getTaskId, a -> a, (a, b) -> a));
-        Map<Long, GradeItem> publishedGradeMap = gradeItemRepository.findByStudentId(studentId).stream()
-                .filter(grade -> grade.getTaskId() != null)
-                .collect(Collectors.toMap(GradeItem::getTaskId, grade -> grade, (a, b) -> a));
+        Map<Long, GradeItem> publishedGradeMap = officialGrades(studentId,classIds,tasks);
 
         List<Map<String, Object>> result = new ArrayList<>();
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = com.smartcourse.backend.service.ExamClock.now();
+        var examIds = tasks.stream().filter(t -> "EXAM".equals(t.getTaskType())).map(LearningTask::getId).toList();
+        var metadata = publications == null ? java.util.Map.<Long,com.smartcourse.backend.repository.ExamPublicationRepository.Summary>of()
+                : publications.summaries(examIds);
         for (LearningTask task : tasks) {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", task.getId());
+            var paper = metadata.get(task.getId());
+            if (paper != null) {
+                item.put("durationMinutes",paper.getDurationMinutes());
+                item.put("questionCount",paper.getQuestionCount());
+            }
             item.put("classId", task.getClassId());
             item.put("catalogNodeId", task.getCatalogNodeId());
             item.put("paperId", task.getPaperId());
@@ -305,7 +334,7 @@ public class StudentController {
             item.put("allowLateSubmit", task.getAllowLateSubmit());
             item.put("status", task.getStatus());
             TeachingClass cls = classMap.get(task.getClassId());
-            Map<String, Object> courseInfo = cls == null ? Map.of() : parseJsonSafe(cls.getCourseInfoJson());
+            Map<String, Object> courseInfo = cls == null ? Map.of() : studentInfo(cls);
             item.put("className", cls == null ? "" : cls.getClassName());
             item.put("courseInfo", courseInfo);
             item.put("chapterTitle", catalogNodeTitle(courseInfo, task.getCatalogNodeId()));
@@ -313,27 +342,37 @@ public class StudentController {
             String studentStatus = "TODO";
             TaskSubmission submission = submissionMap.get(task.getId());
             ExamAttempt attempt = attemptMap.get(task.getId());
-            if (submission != null) {
+            if (submission != null && submission.getSubmitAt()!=null) {
                 if ("GRADED".equals(submission.getStatus())) {
-                    studentStatus = "GRADED";
-                    item.put("score", submission.getScore());
+                    studentStatus = "SUBMITTED";
                 } else if ("SUBMITTED".equals(submission.getStatus()) || "LATE".equals(submission.getStatus())) {
                     studentStatus = "SUBMITTED";
                 }
                 item.put("submittedAt", submission.getSubmitAt());
             }
-            if (attempt != null) {
+            if ("EXAM".equals(task.getTaskType()) && task.getStartAt() != null && now.isBefore(task.getStartAt()))
+                studentStatus = "UPCOMING";
+            if (attempt != null && "IN_PROGRESS".equals(attempt.getStatus())) {
+                var end = com.smartcourse.backend.service.ExamSessionService.expiresAt(task,attempt.getStartedAt(),
+                        paper == null ? 90 : paper.getDurationMinutes());
+                studentStatus = now.isBefore(end) ? "IN_PROGRESS" : "OVERDUE";
+            } else if (attempt != null) {
                 studentStatus = "SUBMITTED";
-                item.put("objectiveScore", attempt.getObjectiveScore());
-                item.put("subjectiveScore", attempt.getSubjectiveScore());
                 item.put("submittedAt", attempt.getSubmittedAt());
             }
             GradeItem publishedGrade = publishedGradeMap.get(task.getId());
             if (publishedGrade != null && "GRADED".equals(task.getStatus())) {
                 studentStatus = "GRADED";
-                item.put("score", publishedGrade.getScore());
+                item.put("outcome",publishedGrade.getOutcome());
+                if (GradeSource.valid(publishedGrade)) {
+                    item.put("score",publishedGrade.getScore());
+                    if (attempt!=null && attempt.getId()!=null && attempt.getId().equals(publishedGrade.getSourceId())) {
+                        item.put("objectiveScore",attempt.getObjectiveScore());
+                        item.put("subjectiveScore",attempt.getSubjectiveScore());
+                    }
+                }
             }
-            if ("TODO".equals(studentStatus) && task.getDeadlineAt() != null && task.getDeadlineAt().isBefore(now)) {
+            if ("TODO".equals(studentStatus) && task.getDeadlineAt() != null && !now.isBefore(task.getDeadlineAt())) {
                 studentStatus = "OVERDUE";
             }
             item.put("studentStatus", studentStatus);
@@ -350,17 +389,19 @@ public class StudentController {
     ) {
         Long studentId = parseUserId(authorization);
 
-        TeachingClass tc = teachingClassRepository.findById(classId)
+        TeachingClass tc = access != null ? access.read(classId) : teachingClassRepository.findById(classId)
                 .filter(t -> !Boolean.TRUE.equals(t.getDeleted()))
                 .orElseThrow(() -> new BusinessException(404, "班级不存在"));
 
+        if (access != null && !"OPEN".equals(tc.getStatus())) throw new BusinessException(403, "教学班已归档");
         List<CourseVideo> videos = courseVideoRepository.findByClassIdAndDeletedFalseOrderBySortOrderAsc(classId);
         List<CourseResource> resources = courseResourceRepository.findByClassIdAndDeletedFalse(classId);
         List<LearningTask> tasks = learningTaskRepository.findByClassIdAndDeletedFalse(classId);
-        Map<String, Object> parsedCourseInfo = parseJsonSafe(tc.getCourseInfoJson());
+        Map<String, Object> parsedCourseInfo = studentInfo(tc);
         Set<Long> publishedCatalogNodeIds = publishedCatalogNodeIds(parsedCourseInfo);
         Map<String, Object> visibleCourseInfo = withPublishedCatalogNodes(parsedCourseInfo);
 
+        var studyState=study==null?null:study.activity(classId);
         List<Map<String, Object>> videoList = new ArrayList<>();
         for (CourseVideo v : videos) {
             if (!isVisibleChapterTitle(v.getChapterTitle(), parsedCourseInfo)) {
@@ -378,7 +419,13 @@ public class StudentController {
             item.put("sortOrder", v.getSortOrder());
 
             String status = "todo";
-            if (v.getDurationSeconds() != null && v.getDurationSeconds() > 0) {
+            if(studyState!=null){
+                var p=studyState.progress().get("VIDEO:"+v.getId());
+                if(p!=null){
+                    item.put("progress",p.percent());
+                    status=p.complete()?"completed":p.covered()>0?"in-progress":"todo";
+                }
+            }else if (v.getDurationSeconds() != null && v.getDurationSeconds() > 0) {
                 List<VideoLearningLog> logs = videoLearningLogRepository.findByVideoIdAndStudentId(v.getId(), studentId);
                 int totalWatched = logs.stream().mapToInt(VideoLearningLog::getWatchedSeconds).sum();
                 if (totalWatched >= v.getDurationSeconds()) {
@@ -408,12 +455,21 @@ public class StudentController {
             item.put("sortOrder", r.getSortOrder());
             item.put("catalogNodeId", r.getCatalogNodeId());
             item.put("chapterTitle", catalogNodeTitle(parsedCourseInfo, r.getCatalogNodeId()));
+            if(studyState!=null){
+                var p=studyState.progress().get("RESOURCE:"+r.getId());
+                if(p!=null){item.put("progress",p.percent());item.put("watchedSeconds",p.seconds());}
+            }
             resourceList.add(item);
         }
 
+        Map<Long,GradeItem> released = officialGrades(studentId,List.of(classId),tasks);
+        Map<Long,TaskSubmission> work = taskSubmissionRepository.findByStudentIdAndDeletedFalse(studentId).stream()
+                .collect(Collectors.toMap(TaskSubmission::getTaskId, sub -> sub,(left,right)->left));
+        Set<Long> exams = examAttemptRepository.findByStudentId(studentId).stream()
+                .filter(a -> a.getSubmittedAt()!=null).map(ExamAttempt::getTaskId).collect(Collectors.toSet());
         List<Map<String, Object>> taskList = new ArrayList<>();
         for (LearningTask t : tasks) {
-            if ("DRAFT".equals(t.getStatus()) || !isVisibleCatalogItem(t.getCatalogNodeId(), publishedCatalogNodeIds)) {
+            if (!started(t) || !isVisibleCatalogItem(t.getCatalogNodeId(), publishedCatalogNodeIds)) {
                 continue;
             }
             Map<String, Object> item = new LinkedHashMap<>();
@@ -426,16 +482,15 @@ public class StudentController {
             item.put("chapterTitle", catalogNodeTitle(parsedCourseInfo, t.getCatalogNodeId()));
 
             String status = "todo";
-            TaskSubmission sub = taskSubmissionRepository.findByTaskIdAndStudentId(t.getId(), studentId)
-                    .filter(s -> !Boolean.TRUE.equals(s.getDeleted()))
-                    .orElse(null);
-            if (sub != null) {
-                if ("GRADED".equals(sub.getStatus())) {
-                    status = "completed";
-                    item.put("score", sub.getScore());
-                } else if ("SUBMITTED".equals(sub.getStatus())) {
-                    status = "in-progress";
-                }
+            TaskSubmission sub=work.get(t.getId());
+            if (sub!=null && ("SUBMITTED".equals(sub.getStatus()) || "LATE".equals(sub.getStatus())))
+                status="in-progress";
+            if ((sub!=null && "GRADED".equals(sub.getStatus()) && sub.getSubmitAt()!=null) || exams.contains(t.getId())) status="completed";
+            var grade=released.get(t.getId());
+            if (grade!=null) {
+                status="ABSENT".equals(grade.getOutcome()) || "MISSING".equals(grade.getOutcome()) ? "overdue" : "completed";
+                if (GradeSource.valid(grade)) item.put("score",grade.getScore());
+                item.put("outcome",grade.getOutcome());
             }
             if (t.getDeadlineAt() != null && t.getDeadlineAt().isBefore(LocalDateTime.now()) && "todo".equals(status)) {
                 status = "overdue";
@@ -446,6 +501,8 @@ public class StudentController {
 
         Map<String, Object> courseInfo = new LinkedHashMap<>();
         courseInfo.put("id", tc.getId());
+        courseInfo.put("classId", tc.getId());
+        courseInfo.put("courseId", tc.getCourseId());
         courseInfo.put("className", tc.getClassName());
         courseInfo.put("semester", tc.getSemester());
         courseInfo.put("courseInfo", visibleCourseInfo);
@@ -523,6 +580,11 @@ public class StudentController {
         return visible;
     }
 
+    private boolean started(LearningTask task) {
+        return !"DRAFT".equals(task.getStatus()) && !Boolean.TRUE.equals(task.getDeleted())
+                && ("EXAM".equals(task.getTaskType()) || task.getStartAt() == null || !task.getStartAt().isAfter(LocalDateTime.now()));
+    }
+
     private boolean isVisibleCatalogItem(Long catalogNodeId, Set<Long> publishedCatalogNodeIds) {
         return catalogNodeId == null || publishedCatalogNodeIds.contains(catalogNodeId);
     }
@@ -574,8 +636,10 @@ public class StudentController {
     ) {
         Long studentId = parseUserId(authorization);
 
+        TeachingClass owner = access == null ? null : selectedClasses(studentId, classId).get(0);
         CourseResource resource = courseResourceRepository.findById(resourceId)
                 .filter(r -> !Boolean.TRUE.equals(r.getDeleted()) && classId.equals(r.getClassId()))
+                .filter(r -> owner == null || isVisibleCatalogItem(r.getCatalogNodeId(), publishedCatalogNodeIds(studentInfo(owner))))
                 .orElseThrow(() -> new BusinessException(404, "资源不存在"));
 
         Map<String, Object> item = new LinkedHashMap<>();
@@ -588,6 +652,12 @@ public class StudentController {
         item.put("mimeType", resource.getMimeType());
         item.put("downloadEnabled", resource.getDownloadEnabled());
         item.put("durationSeconds", resource.getDurationSeconds());
+        if(study!=null){
+            var watched=study.activity(classId).progress().get("RESOURCE:"+resourceId);
+            item.put("watchedSeconds",watched==null?0:Math.round(watched.seconds()));
+            item.put("progress",watched==null?null:watched.percent());
+            return ApiResponse.success(item);
+        }
         int watchedSeconds = videoLearningLogRepository.findByVideoIdAndStudentId(resourceLogVideoId(resource.getId()), studentId).stream()
                 .map(VideoLearningLog::getWatchedSeconds)
                 .filter(seconds -> seconds != null && seconds > 0)
@@ -602,12 +672,18 @@ public class StudentController {
         return -Math.abs(resourceId);
     }
 
+    public ApiResponse<Map<String, Object>> getWeeklyOverview(String authorization) {
+        return getWeeklyOverview(authorization, null);
+    }
+
     @GetMapping("/weekly-overview")
     public ApiResponse<Map<String, Object>> getWeeklyOverview(
-            @RequestHeader(value = "Authorization", required = false) String authorization
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestParam(name = "classId", required = false) Long selectedClassId
     ) {
         Long studentId = parseUserId(authorization);
-        List<VideoLearningLog> logs = videoLearningLogRepository.findByStudentId(studentId);
+        List<TeachingClass> classes = selectedClasses(studentId, selectedClassId);
+        List<VideoLearningLog> logs = study==null?scopedVideoLogs(studentId, classes):List.of();
 
         LocalDate today = LocalDate.now();
         LocalDate weekStart = today.with(DayOfWeek.MONDAY);
@@ -624,6 +700,13 @@ public class StudentController {
                 .map(log -> log.getEventAt().toLocalDate())
                 .collect(Collectors.toCollection(HashSet::new));
 
+        if(study!=null)for(var tc:classes){
+            for(var d:study.activity(tc.getId()).days()){
+                var day=LocalDate.parse(d.day());
+                activeDates.add(day);
+                if(!day.isBefore(weekStart))weeklyWatchedSeconds+=Math.round(d.seconds());
+            }
+        }
         int continuousStudyDays = 0;
         LocalDate cursor = today;
         while (activeDates.contains(cursor)) {
@@ -636,6 +719,7 @@ public class StudentController {
                 .count();
 
         Map<String, Object> result = new LinkedHashMap<>();
+        result.put("weeklyStudySeconds", weeklyWatchedSeconds);
         result.put("weeklyStudyHours", Math.round((weeklyWatchedSeconds / 3600.0) * 10) / 10.0);
         result.put("continuousStudyDays", continuousStudyDays);
         result.put("studyDaysThisWeek", studyDaysThisWeek);
@@ -643,12 +727,17 @@ public class StudentController {
         return ApiResponse.success(result);
     }
 
+    public ApiResponse<Map<String, Object>> getReport(String authorization) {
+        return getReport(authorization, null);
+    }
+
     @GetMapping("/report")
     public ApiResponse<Map<String, Object>> getReport(
-            @RequestHeader(value = "Authorization", required = false) String authorization
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestParam(name = "classId", required = false) Long selectedClassId
     ) {
         Long studentId = parseUserId(authorization);
-        List<TeachingClass> classes = getStudentClasses(studentId);
+        List<TeachingClass> classes = selectedClasses(studentId, selectedClassId);
         List<Long> classIds = classes.stream().map(TeachingClass::getId).collect(Collectors.toList());
 
         List<LearningTask> allTasks = classIds.isEmpty()
@@ -661,12 +750,20 @@ public class StudentController {
         Map<Long, ExamAttempt> examAttemptMap = examAttemptRepository.findByStudentId(studentId).stream()
                 .collect(Collectors.toMap(ExamAttempt::getTaskId, a -> a, (a, b) -> a));
 
+        if (courses != null) {
+            Map<Long, Set<Long>> visible = classes.stream().collect(Collectors.toMap(
+                    TeachingClass::getId, tc -> publishedCatalogNodeIds(studentInfo(tc)), (a, b) -> a));
+            allTasks = allTasks.stream()
+                    .filter(task -> started(task))
+                    .filter(task -> isVisibleCatalogItem(task.getCatalogNodeId(), visible.getOrDefault(task.getClassId(), Set.of())))
+                    .toList();
+        }
         int totalTasks = allTasks.size();
         int completedTasks = 0;
         for (LearningTask task : allTasks) {
             TaskSubmission sub = submissionMap.get(task.getId());
             ExamAttempt examAttempt = examAttemptMap.get(task.getId());
-            boolean taskSubmitted = sub != null
+            boolean taskSubmitted = sub != null && (courses == null || sub.getSubmitAt() != null)
                     && ("SUBMITTED".equals(sub.getStatus())
                             || "GRADED".equals(sub.getStatus())
                             || "LATE".equals(sub.getStatus()));
@@ -676,35 +773,19 @@ public class StudentController {
             }
         }
 
-        List<GradeItem> grades = gradeItemRepository.findByStudentId(studentId);
-        BigDecimal avgScore = BigDecimal.ZERO;
-        if (!grades.isEmpty()) {
-            BigDecimal totalWeighted = BigDecimal.ZERO;
-            BigDecimal totalWeight = BigDecimal.ZERO;
-            for (GradeItem g : grades) {
-                if (g.getScore() != null && g.getTotalScore() != null && g.getTotalScore().compareTo(BigDecimal.ZERO) > 0) {
-                    BigDecimal ratio = g.getScore().divide(g.getTotalScore(), 4, RoundingMode.HALF_UP);
-                    totalWeighted = totalWeighted.add(ratio.multiply(g.getWeight()));
-                    totalWeight = totalWeight.add(g.getWeight());
-                }
-            }
-            if (totalWeight.compareTo(BigDecimal.ZERO) > 0) {
-                avgScore = totalWeighted.divide(totalWeight, 4, RoundingMode.HALF_UP)
-                        .multiply(BigDecimal.valueOf(100))
-                        .setScale(1, RoundingMode.HALF_UP);
-            }
-        }
+        // A multi-class overview never silently chooses one class or mixes its weights with another.
+        GradebookService.Summary released = classIds.size()==1 ? gradebook.studentSummary(classIds.get(0),studentId) : null;
+        BigDecimal avgScore=released==null ? null : released.stageScore();
+        if (avgScore!=null) avgScore=avgScore.setScale(Math.max(1,avgScore.stripTrailingZeros().scale()));
 
-        List<VideoLearningLog> allLogs = videoLearningLogRepository.findByStudentId(studentId);
+        var activities=classes.stream().filter(tc->study!=null).map(tc->study.activity(tc.getId())).toList();
+        List<VideoLearningLog> allLogs = study==null?scopedVideoLogs(studentId, classes):List.of();
         int totalWatchedSeconds = allLogs.stream().mapToInt(VideoLearningLog::getWatchedSeconds).sum();
-        double studyHours = totalWatchedSeconds / 3600.0;
+        double studyHours = (study==null?totalWatchedSeconds:activities.stream().mapToDouble(a->a.seconds()).sum()) / 3600.0;
 
-        long gradedCount = submissions.stream()
-                .filter(s -> "GRADED".equals(s.getStatus()) && s.getScore() != null)
-                .count();
-        gradedCount += examAttemptMap.values().stream()
-                .filter(attempt -> attempt.getTotalScore() != null)
-                .count();
+        long gradedCount=released==null
+                ? officialGrades(studentId,classIds,allTasks).values().stream().filter(GradeSource::valid).count()
+                : released.publishedCount();
 
         double completionRate = totalTasks > 0 ? (completedTasks * 100.0 / totalTasks) : 0;
 
@@ -713,21 +794,48 @@ public class StudentController {
         result.put("completedTasks", completedTasks);
         result.put("completionRate", Math.round(completionRate));
         result.put("averageScore", avgScore);
+        result.put("studySeconds", Math.floor(studyHours * 3600 + 1e-6));
         result.put("studyHours", Math.round(studyHours * 10) / 10.0);
-        result.put("totalResources", allLogs.size());
+        result.put("totalResources", study!=null ? activities.stream().mapToInt(a->(int)a.watched()).sum() : (int) allLogs.stream().map(log -> log.getVideoId() == null
+                ? "r" + log.getResourceId() : "v" + log.getVideoId()).distinct().count());
         result.put("gradedCount", gradedCount);
+        if (released!=null) {
+            result.put("stageScore",released.stageScore());
+            result.put("finalScore",released.finalScore());
+            result.put("completedWeight",released.completedWeight());
+        }
         result.put("classCount", classes.size());
         result.put("generatedAt", LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME));
 
         return ApiResponse.success(result);
     }
 
+    private Map<Long,GradeItem> officialGrades(Long studentId,List<Long> classIds,List<LearningTask> tasks) {
+        if (classIds.isEmpty() || tasks.isEmpty()) return Map.of();
+        var rows=gradeItemRepository.findByStudentId(studentId);
+        Map<Long,GradeItem> result=new LinkedHashMap<>();
+        for (Long id:classIds) {
+            for (var g:GradeSource.official(rows,tasks,id))
+                if (studentId.equals(g.getStudentId())) result.put(g.getTaskId(),g);
+            // Only a legacy exam can have an official score without a GradeItem.
+            boolean historical=tasks.stream().anyMatch(t->id.equals(t.getClassId()) && GradeSource.published(t)
+                    && "EXAM".equals(t.getTaskType()) && t.getPaperId()!=null && !result.containsKey(t.getId()));
+            if (historical) for (var g:gradebook.officialFor(id,studentId)) result.putIfAbsent(g.getTaskId(),g);
+        }
+        return result;
+    }
+
+    public ApiResponse<List<Map<String, Object>>> getReminders(String authorization) {
+        return getReminders(authorization, null);
+    }
+
     @GetMapping("/reminders")
     public ApiResponse<List<Map<String, Object>>> getReminders(
-            @RequestHeader(value = "Authorization", required = false) String authorization
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestParam(name = "classId", required = false) Long selectedClassId
     ) {
         Long studentId = parseUserId(authorization);
-        List<TeachingClass> classes = getStudentClasses(studentId);
+        List<TeachingClass> classes = selectedClasses(studentId, selectedClassId);
         List<Long> classIds = classes.stream().map(TeachingClass::getId).collect(Collectors.toList());
 
         List<Map<String, Object>> reminders = new ArrayList<>();
@@ -735,17 +843,19 @@ public class StudentController {
         LocalDateTime weekAgo = now.minusDays(7);
         LocalDateTime twoDaysLater = now.plusDays(2);
 
-        // 1. 近 7 天批改的成绩
-        List<GradeItem> grades = gradeItemRepository.findByStudentId(studentId);
-        for (GradeItem g : grades) {
-            if (g.getGradedAt() != null && g.getGradedAt().isAfter(weekAgo)) {
+        List<LearningTask> tasks = classIds.isEmpty() ? List.of() :
+                learningTaskRepository.findByClassIdInAndDeletedFalse(classIds);
+        for (GradeItem g : officialGrades(studentId,classIds,tasks).values()) {
+            LocalDateTime time = g.getCorrectedAt()!=null ? g.getCorrectedAt()
+                    : g.getPublishedAt()!=null ? g.getPublishedAt() : g.getGradedAt();
+            if (time!=null && time.isAfter(weekAgo)) {
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("type", "GRADE");
-                item.put("title", "成绩已发布");
+                item.put("title",g.getCorrectedAt()!=null ? "成绩已更正" : "成绩已发布");
                 TeachingClass cls = classes.stream().filter(c -> c.getId().equals(g.getClassId())).findFirst().orElse(null);
                 String clsName = cls != null ? cls.getClassName() : "";
                 item.put("description", clsName + " 测验成绩");
-                item.put("time", g.getGradedAt().toString());
+                item.put("time",time.toString());
                 item.put("link", "/student/grades");
                 reminders.add(item);
             }
@@ -753,7 +863,6 @@ public class StudentController {
 
         // 2. 未来 2 天内截止且未提交 / 未关闭的任务
         if (!classIds.isEmpty()) {
-            List<LearningTask> tasks = learningTaskRepository.findByClassIdInAndDeletedFalse(classIds);
             Map<Long, TaskSubmission> submissionMap = taskSubmissionRepository.findByStudentIdAndDeletedFalse(studentId)
                     .stream()
                     .collect(Collectors.toMap(
@@ -779,7 +888,7 @@ public class StudentController {
                             }));
 
             for (LearningTask t : tasks) {
-                if (!"CLOSED".equals(t.getStatus())
+                if (started(t) && !"CLOSED".equals(t.getStatus())
                         && t.getDeadlineAt() != null
                         && t.getDeadlineAt().isAfter(now)
                         && t.getDeadlineAt().isBefore(twoDaysLater)) {
@@ -824,7 +933,8 @@ public class StudentController {
         }
 
         // 4. 近 7 天教师回复
-        List<QaQuestion> questions = qaQuestionRepository.findByStudentIdAndDeletedFalse(studentId);
+        List<QaQuestion> questions = qaQuestionRepository.findByStudentIdAndDeletedFalse(studentId).stream()
+                .filter(q -> classIds.contains(q.getClassId())).toList();
         if (!questions.isEmpty()) {
             List<Long> questionIds = questions.stream().map(QaQuestion::getId).collect(Collectors.toList());
             List<QaMessage> teacherMessages = qaMessageRepository.findByQuestionIdInAndSenderTypeAndDeletedFalse(questionIds, "TEACHER");
@@ -857,12 +967,17 @@ public class StudentController {
         return ApiResponse.success(reminders);
     }
 
+    public ApiResponse<List<Map<String, Object>>> getContacts(String authorization) {
+        return getContacts(authorization, null);
+    }
+
     @GetMapping("/contacts")
     public ApiResponse<List<Map<String, Object>>> getContacts(
-            @RequestHeader(value = "Authorization", required = false) String authorization
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestParam(name = "classId", required = false) Long selectedClassId
     ) {
         Long studentId = parseUserId(authorization);
-        List<TeachingClass> classes = getStudentClasses(studentId);
+        List<TeachingClass> classes = selectedClasses(studentId, selectedClassId);
         Set<Long> seenUserIds = new HashSet<>();
         List<Map<String, Object>> contacts = new ArrayList<>();
 
@@ -906,7 +1021,38 @@ public class StudentController {
         return ApiResponse.success(contacts);
     }
 
+    private List<TeachingClass> selectedClasses(Long studentId, Long selectedClassId) {
+        if (selectedClassId == null) return getStudentClasses(studentId);
+        TeachingClass tc = access.read(selectedClassId);
+        if (!courses.active(tc) || !"OPEN".equals(tc.getStatus())) throw new BusinessException(403, "教学班不可访问");
+        return List.of(tc);
+    }
+
+    private List<VideoLearningLog> scopedVideoLogs(Long studentId, List<TeachingClass> classes) {
+        List<VideoLearningLog> logs = videoLearningLogRepository.findByStudentId(studentId);
+        if (courses == null) return logs;
+        Set<Long> videoIds = new java.util.HashSet<>();
+        Set<Long> resourceIds = new java.util.HashSet<>();
+        for (TeachingClass tc : classes) {
+            courseVideoRepository.findByClassIdAndDeletedFalseOrderBySortOrderAsc(tc.getId())
+                    .forEach(video -> videoIds.add(video.getId()));
+            courseResourceRepository.findByClassIdAndDeletedFalse(tc.getId())
+                    .forEach(resource -> resourceIds.add(resource.getId()));
+        }
+        // 资源播放器使用负 videoId，独立视频使用正 ID，两张表的主键可能相同。
+        return logs.stream().filter(log -> {
+            Long id = log.getVideoId();
+            if (id == null) return resourceIds.contains(log.getResourceId());
+            return id < 0 ? resourceIds.contains(-id) : videoIds.contains(id);
+        }).toList();
+    }
+
+    private Map<String, Object> studentInfo(TeachingClass tc) {
+        return courses == null ? parseJsonSafe(tc.getCourseInfoJson()) : courses.studentCourseInfo(tc);
+    }
+
     private Long parseUserId(String authorization) {
+        if (access != null) return access.studentId();
         if (authorization == null || !authorization.startsWith("Bearer user-")) {
             throw new BusinessException(401, "未登录或登录已过期");
         }
@@ -917,9 +1063,10 @@ public class StudentController {
         List<ClassStudent> relations = classStudentRepository.findByStudentIdAndDeletedFalse(studentId);
         List<TeachingClass> classes = new ArrayList<>();
         for (ClassStudent cs : relations) {
-            if (!Boolean.TRUE.equals(cs.getDeleted())) {
+            if (!Boolean.TRUE.equals(cs.getDeleted()) && (access == null || "ACTIVE".equals(cs.getStatus()))) {
                 teachingClassRepository.findById(cs.getClassId())
                         .filter(tc -> !Boolean.TRUE.equals(tc.getDeleted()))
+                        .filter(tc -> courses == null || courses.active(tc) && "OPEN".equals(tc.getStatus()))
                         .ifPresent(classes::add);
             }
         }

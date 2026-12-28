@@ -58,14 +58,12 @@ public class FoundationDataService {
     }
 
     public List<FoundationStudent> activeStudents() {
-        ensureSeedData();
         return foundationStudentRepository.findByDeletedFalse().stream()
                 .filter(item -> "ACTIVE".equals(nullToDefault(item.getStatus(), "ACTIVE")))
                 .toList();
     }
 
     public List<FoundationClass> activeClasses() {
-        ensureSeedData();
         return foundationClassRepository.findByDeletedFalse().stream()
                 .filter(item -> "ACTIVE".equals(nullToDefault(item.getStatus(), "ACTIVE")))
                 .toList();
@@ -73,20 +71,17 @@ public class FoundationDataService {
 
     public Optional<FoundationStudent> findActiveStudentByNo(String studentNo) {
         if (isBlank(studentNo)) return Optional.empty();
-        ensureSeedData();
         return foundationStudentRepository.findByStudentNoAndDeletedFalse(studentNo.trim())
                 .filter(item -> "ACTIVE".equals(nullToDefault(item.getStatus(), "ACTIVE")));
     }
 
     public List<FoundationTeacher> activeTeachers() {
-        ensureSeedData();
         return foundationTeacherRepository.findByDeletedFalse().stream()
                 .filter(item -> "ACTIVE".equals(nullToDefault(item.getStatus(), "ACTIVE")))
                 .toList();
     }
 
     public User resolveOrCreateStudentUser(Long foundationStudentId) {
-        ensureSeedData();
         FoundationStudent foundation = foundationStudentRepository.findById(foundationStudentId)
                 .filter(item -> !Boolean.TRUE.equals(item.getDeleted()))
                 .orElseThrow(() -> new BusinessException(404, "基础学生不存在"));
@@ -197,14 +192,13 @@ public class FoundationDataService {
         item.put("college", nullToEmpty(foundationClass.getCollege()));
         item.put("major", nullToEmpty(foundationClass.getMajor()));
         item.put("grade", nullToEmpty(foundationClass.getGrade()));
-        item.put("studentCount", foundationStudentRepository.findByAdminClassNameAndDeletedFalse(foundationClass.getClassName()).size());
+        item.put("studentCount", enrolledStudents(foundationClass).size());
         item.put("classType", "FOUNDATION");
         item.put("status", foundationClass.getStatus());
         return item;
     }
 
     public FoundationClass findFoundationClass(Long foundationClassId) {
-        ensureSeedData();
         return foundationClassRepository.findById(foundationClassId)
                 .filter(item -> !Boolean.TRUE.equals(item.getDeleted()))
                 .orElseThrow(() -> new BusinessException(404, "基础班级不存在"));
@@ -212,7 +206,18 @@ public class FoundationDataService {
 
     public List<FoundationStudent> studentsInFoundationClass(Long foundationClassId) {
         FoundationClass foundationClass = findFoundationClass(foundationClassId);
-        return foundationStudentRepository.findByAdminClassNameAndDeletedFalse(foundationClass.getClassName());
+        if (!"ACTIVE".equals(foundationClass.getStatus())) throw new BusinessException(409, "行政班已停用");
+        return enrolledStudents(foundationClass);
+    }
+
+    // Legacy foundation records have a unique administrative class name and no class FK.
+    private List<FoundationStudent> enrolledStudents(FoundationClass group) {
+        return foundationStudentRepository.findByAdminClassNameAndDeletedFalse(group.getClassName()).stream()
+                .filter(student -> "ACTIVE".equals(student.getStatus()))
+                .filter(student -> java.util.Objects.equals(group.getSchool(), student.getSchool()))
+                .filter(student -> isBlank(group.getGrade()) || isBlank(student.getGrade())
+                        || group.getGrade().equals(student.getGrade()))
+                .toList();
     }
 
     private User createStudentUserFromFoundation(FoundationStudent foundation) {

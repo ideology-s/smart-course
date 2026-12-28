@@ -27,6 +27,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/messages")
 public class MessageController {
+    @org.springframework.beans.factory.annotation.Autowired private com.smartcourse.backend.service.ClassAccess access;
 
     private final MessageRepository messageRepository;
     private final UserRepository userRepository;
@@ -132,6 +133,7 @@ public class MessageController {
     @PutMapping("/{messageId}/read")
     public ApiResponse<Void> markAsRead(@PathVariable Long messageId) {
         Message message = messageRepository.findById(messageId)
+                .filter(item -> access.userId().equals(item.getReceiverId()))
                 .orElseThrow(() -> new BusinessException(404, "消息不存在"));
         message.setIsRead(true);
         message.setUpdatedAt(LocalDateTime.now());

@@ -15,6 +15,7 @@ export interface GradeItem {
 }
 
 export interface GradeSummary {
+  count: number
   averageScore: number
   maxScore: number
   minScore: number
@@ -61,8 +62,14 @@ export function getGradeSummary(classId: number) {
   return request.get<any, { code: number; data: GradeSummary }>('/api/grades/summary', { params: { classId } })
 }
 
-export function generateStudentLearningRecommendation(data: { classId: number; studentId: number }) {
-  return request.post<any, { code: number; data: LearningRecommendation }>('/api/grades/student-recommendations', data)
+export function generateStudentLearningRecommendation(data: { classId: number; studentId: number }, regenerate = false, signal?: AbortSignal) {
+  return request.post<any, { code: number; data: LearningRecommendation }>('/api/grades/student-recommendations', data, {
+    timeout: 195000, params: { regenerate }, signal, skipGlobalErrorMessage: true,
+  })
+}
+
+export function savedLearningRecommendation(data: { classId: number; studentId: number }) {
+  return request.get<any, { code: number; data: Partial<LearningRecommendation> }>('/api/grades/student-recommendations', { params: data, skipGlobalErrorMessage: true })
 }
 export function exportStudentGradeReport(params: { classId: number; studentId: number }) {
   return request.get('/api/grades/export', {

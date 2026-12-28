@@ -41,19 +41,14 @@ class AiLearningRecommendationServiceTest {
         GradeItemRepository gradeItemRepository = mock(GradeItemRepository.class);
         CourseResourceRepository courseResourceRepository = mock(CourseResourceRepository.class);
         KnowledgeNodeRepository knowledgeNodeRepository = mock(KnowledgeNodeRepository.class);
-        AiLearningRecommendationService service = new AiLearningRecommendationService(
-                difyGatewayService,
-                teachingClassRepository,
-                userRepository,
-                studentProfileRepository,
-                learningTaskRepository,
-                taskSubmissionRepository,
-                gradeItemRepository,
-                courseResourceRepository,
-                knowledgeNodeRepository
-        );
-        ReflectionTestUtils.setField(service, "difyBaseUrl", "http://localhost/v1");
-        ReflectionTestUtils.setField(service, "difyLearningRecommendationWorkflowKey", "app-recommend-key");
+        var book=mock(GradebookService.class);
+        var mastery=mock(KnowledgeMasteryService.class);
+        var videos=mock(VideoInsights.class);
+        AiLearningRecommendationService service=new AiLearningRecommendationService(
+                TestAiRouter.router(difyGatewayService),TestAiRouter.history(),book,mastery,videos,
+                courseResourceRepository,learningTaskRepository,mock(PythonCourseService.class));
+        TestAiRouter.set(service, "dify.base-url", "http://localhost/v1");
+        TestAiRouter.set(service, "dify.learning-recommendation-workflow-key", "app-recommend-key");
 
         TeachingClass teachingClass = new TeachingClass();
         teachingClass.setId(3L);
@@ -77,6 +72,14 @@ class AiLearningRecommendationServiceTest {
         resource.setResourceTitle("函数基础讲解视频");
         resource.setResourceType("VIDEO");
 
+        task.setStatus("PUBLISHED");
+        var stats=mock(MasteryMath.Statistics.class);
+        when(stats.average()).thenReturn(BigDecimal.valueOf(58));
+        var dashboard=mock(KnowledgeMasteryService.Dashboard.class);
+        when(dashboard.nodes()).thenReturn(List.of(new KnowledgeMasteryService.Metric(1,"函数定义与调用",2,"函数","P",1,stats,"")));
+        when(mastery.dashboard(ArgumentMatchers.any())).thenReturn(dashboard);
+        when(videos.overview(ArgumentMatchers.any())).thenReturn(mock(VideoInsights.Overview.class));
+        when(book.studentRelease(3L,9L)).thenReturn(new GradebookService.Released(List.of(grade),null));
         when(teachingClassRepository.findById(3L)).thenReturn(Optional.of(teachingClass));
         when(userRepository.findByIdAndDeletedFalse(9L)).thenReturn(Optional.of(student));
         when(studentProfileRepository.findByUserIdAndDeletedFalse(9L)).thenReturn(Optional.of(profile));
@@ -90,6 +93,7 @@ class AiLearningRecommendationServiceTest {
                 eq("app-recommend-key"),
                 ArgumentMatchers.argThat(inputs ->
                         String.valueOf(inputs.get("system_prompt")).contains("个性化学习内容推荐")
+                                && !String.valueOf(inputs.get("recommendation_context")).contains("张三")
                                 && String.valueOf(inputs.get("recommendation_context")).contains("函数基础练习")
                                 && String.valueOf(inputs.get("recommendation_context")).contains("函数基础讲解视频")
                 )

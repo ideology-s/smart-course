@@ -9,6 +9,8 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
 public interface QuestionKnowledgeRepository extends JpaRepository<QuestionKnowledge, Long> {
+    List<QuestionKnowledge> findByQuestionIdIn(java.util.Collection<Long> questionIds);
+
     List<QuestionKnowledge> findByNodeId(Long nodeId);
 
     List<QuestionKnowledge> findByQuestionId(Long questionId);

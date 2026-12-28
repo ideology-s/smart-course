@@ -6,6 +6,8 @@ import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface TaskSubmissionRepository extends JpaRepository<TaskSubmission, Long> {
+    List<TaskSubmission> findBySubmitFileUrl(String submitFileUrl);
+
     List<TaskSubmission> findByTaskId(Long taskId);
 
     List<TaskSubmission> findByTaskIdAndDeletedFalse(Long taskId);

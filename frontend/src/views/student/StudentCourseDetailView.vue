@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { showStudentFileName } from '../../utils/studentFileLabel'
+import StudyPlayer from '../../components/video/StudyPlayer.vue'
+import { studentScope } from '../../stores/studentClass'
+import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import {
-  ArrowLeft,
+
   Check,
   Clock,
   Document,
@@ -13,7 +16,6 @@ import {
   List,
 } from '@element-plus/icons-vue'
 import { getCourseOutline } from '../../api/student'
-import { createVideoLog } from '../../api/resources'
 import type { CourseOutline } from '../../api/student'
 
 type ContentMode = 'video' | 'ppt' | 'resource'
@@ -23,6 +25,7 @@ type TaskItem = CourseOutline['tasks'][number]
 
 interface CatalogNode {
   id: number | null
+  parentId: number | null
   title: string
   videos: VideoItem[]
   ppts: ResourceItem[]
@@ -33,15 +36,10 @@ interface CatalogNode {
 const route = useRoute()
 const loading = ref(true)
 const outline = ref<CourseOutline | null>(null)
+const mainArea = ref<HTMLElement>()
 const activeVideoId = ref<number | null>(null)
 const activeResourceId = ref<number | null>(null)
 const activeMode = ref<ContentMode>('video')
-const resourceVideoElementRef = ref<HTMLVideoElement | null>(null)
-const resourceVideoSessionId = ref('')
-const resourceVideoLastSecond = ref(0)
-const resourceVideoLastFlushAt = ref(0)
-const resourceVideoSeekingFromSecond = ref<number | null>(null)
-const resourceVideoEnded = ref(false)
 
 const resourceTypeIcons: Record<string, typeof VideoPlay> = {
   VIDEO: VideoPlay,
@@ -62,7 +60,7 @@ const resourceTypeLabels: Record<string, string> = {
 }
 
 async function fetchOutline() {
-  const classId = Number(route.params.id || route.params.courseId)
+  const classId = studentScope.classId
   if (!classId) return
   loading.value = true
   try {
@@ -79,6 +77,7 @@ async function fetchOutline() {
     const firstResource = res.data.resources.find(resource => isPptResource(resource)) ?? res.data.resources[0]
     if (firstResource) {
       activeResourceId.value = firstResource.id
+      if (!res.data.videos.length) activeMode.value = isPptResource(firstResource) ? 'ppt' : 'resource'
     }
   } catch {
     // handled by interceptor
@@ -87,11 +86,6 @@ async function fetchOutline() {
   }
 }
 
-const courseName = computed(() => {
-  if (!outline.value) return ''
-  const info = outline.value.course.courseInfo
-  return (info?.courseName as string) || outline.value.course.className
-})
 
 const currentVideo = computed(() => {
   if (!outline.value) return null
@@ -114,10 +108,11 @@ const contentTabs = computed(() => [
 const catalogNodes = computed<CatalogNode[]>(() => {
   if (!outline.value) return []
   const rawNodes = Array.isArray(outline.value.course.courseInfo?.catalogNodes)
-    ? outline.value.course.courseInfo.catalogNodes as Array<{ id?: number; title?: string }>
+    ? outline.value.course.courseInfo.catalogNodes as Array<{ id?: number; title?: string; parentId?: number | null }>
     : []
   const nodes = rawNodes.map((node, index) => ({
     id: node.id ?? null,
+    parentId: node.parentId ?? null,
     title: node.title || `第 ${index + 1} 章`,
     videos: [] as VideoItem[],
     ppts: [] as ResourceItem[],
@@ -126,6 +121,7 @@ const catalogNodes = computed<CatalogNode[]>(() => {
   }))
   const fallback: CatalogNode = {
     id: null,
+    parentId: null,
     title: '整门课程',
     videos: [],
     ppts: [],
@@ -138,8 +134,8 @@ const catalogNodes = computed<CatalogNode[]>(() => {
     if (byId) return byId
     const normalizedChapter = (chapterTitle || '').trim()
     if (normalizedChapter) {
-      const byTitle = nodes.find(node => node.title === normalizedChapter || normalizedChapter.includes(node.title) || node.title.includes(normalizedChapter))
-      if (byTitle) return byTitle
+      const matches = nodes.filter(node => node.title.trim() === normalizedChapter)
+      if (matches.length === 1) return matches[0]!
     }
     return fallback
   }
@@ -156,12 +152,19 @@ const catalogNodes = computed<CatalogNode[]>(() => {
     findNode(task.catalogNodeId, task.chapterTitle).tasks.push(task)
   }
 
-  const visibleNodes = nodes.filter(node => node.videos.length || node.ppts.length || node.resources.length || node.tasks.length)
+  const visibleNodes = nodes.filter(node => node.parentId == null)
+    .flatMap(chapter => [chapter, ...nodes.filter(node => node.parentId === chapter.id)])
   if (fallback.videos.length || fallback.ppts.length || fallback.resources.length || fallback.tasks.length) {
     visibleNodes.push(fallback)
   }
   return visibleNodes
 })
+
+const chapterCount = computed(() => catalogNodes.value.filter(n => n.id != null && n.parentId == null).length)
+const taskNames: Record<string,string> = {
+  HOMEWORK: '作业', EXAM: '考试', QUIZ: '测验', READING: '阅读', READ: '阅读',
+  FILE_READING: '文件阅读', VIDEO: '视频', VIDEO_READING: '视频学习', SIGN_IN: '签到', SIGN: '签到',
+}
 
 function isPptResource(resource: ResourceItem): boolean {
   return resource.type === 'PPT' || /\.(ppt|pptx)$/i.test(resource.fileName || '')
@@ -176,149 +179,21 @@ function resolveResourceUrl(url?: string) {
   if (/^(blob:|data:|https?:\/\/)/i.test(url)) return url
   const normalizedUrl = url.startsWith('/') ? url : `/${url}`
   const apiBase = import.meta.env.VITE_API_BASE_URL || ''
-  const uploadBase = apiBase || 'http://127.0.0.1:8080'
+  const uploadBase = apiBase || ''
   if (normalizedUrl.startsWith('/uploads/')) return `${uploadBase.replace(/\/$/, '')}${normalizedUrl}`
   return apiBase ? `${apiBase.replace(/\/$/, '')}${normalizedUrl}` : normalizedUrl
 }
 
-function getCurrentStudentId() {
-  const rawUser = localStorage.getItem('user')
-  if (!rawUser) return 0
-  try {
-    const user = JSON.parse(rawUser)
-    return Number(user.id || user.userId || 0)
-  } catch {
-    return 0
-  }
-}
-
-function resetResourceVideoTracking() {
-  const resource = currentResource.value
-  resourceVideoSessionId.value = resource && isVideoResource(resource) ? 'course-resource-' + resource.id + '-' + Date.now() + '-' + Math.random().toString(16).slice(2) : ''
-  resourceVideoLastSecond.value = 0
-  resourceVideoLastFlushAt.value = 0
-  resourceVideoSeekingFromSecond.value = null
-  resourceVideoEnded.value = false
-}
-
-async function flushResourceVideoLog(actionType: string, endSecond?: number) {
-  const resource = currentResource.value
-  const video = resourceVideoElementRef.value
-  const studentId = getCurrentStudentId()
-  if (!resource || !isVideoResource(resource) || !video || !studentId) return
-  if (!resourceVideoSessionId.value) resetResourceVideoTracking()
-  const current = Math.max(0, Math.floor(endSecond ?? (video.currentTime || 0)))
-  const start = actionType === 'SEEK' ? current : Math.max(0, Math.floor(resourceVideoLastSecond.value))
-  const end = Math.max(start, current)
-  const watchedSeconds = actionType === 'SEEK' ? 0 : Math.max(0, end - start)
-  if (watchedSeconds === 0 && !['SEEK', 'END'].includes(actionType)) return
-  resourceVideoLastSecond.value = current
-  resourceVideoLastFlushAt.value = Date.now()
-  if (actionType !== 'END') {
-    resourceVideoEnded.value = false
-  }
-  try {
-    await createVideoLog({
-      resourceId: resource.id,
-      studentId,
-      playStartSecond: start,
-      playEndSecond: end,
-      watchedSeconds,
-      actionType,
-      clientSessionId: resourceVideoSessionId.value,
-    })
-  } catch {
-    // 学习追踪失败不影响继续播放。
-  }
-}
-
-
-async function flushResourceVideoSeekLog(actionType: 'SEEK' | 'REPLAY', startSecond: number, endSecond: number, currentSecond: number) {
-  const resource = currentResource.value
-  const studentId = getCurrentStudentId()
-  if (!resource || !isVideoResource(resource) || !studentId) return
-  if (!resourceVideoSessionId.value) resetResourceVideoTracking()
-  resourceVideoLastSecond.value = Math.max(0, Math.floor(currentSecond))
-  resourceVideoLastFlushAt.value = Date.now()
-  resourceVideoEnded.value = false
-  try {
-    await createVideoLog({
-      resourceId: resource.id,
-      studentId,
-      playStartSecond: Math.max(0, Math.floor(startSecond)),
-      playEndSecond: Math.max(0, Math.floor(endSecond)),
-      watchedSeconds: 0,
-      actionType,
-      clientSessionId: resourceVideoSessionId.value,
-    })
-  } catch {
-    // 学习追踪失败不影响继续播放。
-  }
-}
-function handleResourceVideoPlay() {
-  const video = resourceVideoElementRef.value
-  if (!video) return
-  if (!resourceVideoSessionId.value) resetResourceVideoTracking()
-  resourceVideoLastSecond.value = Math.floor(video.currentTime || 0)
-  resourceVideoLastFlushAt.value = Date.now()
-  resourceVideoEnded.value = false
-}
-
-function handleResourceVideoTimeUpdate() {
-  const video = resourceVideoElementRef.value
-  if (!video || Date.now() - resourceVideoLastFlushAt.value < 10000) return
-  void flushResourceVideoLog('PLAY')
-}
-
-function handleResourceVideoSeeking() {
-  const video = resourceVideoElementRef.value
-  if (!video) return
-  resourceVideoSeekingFromSecond.value = Math.floor(resourceVideoLastSecond.value || video.currentTime || 0)
-}
-
-function handleResourceVideoSeeked() {
-  const video = resourceVideoElementRef.value
-  if (!video) return
-  const nextSecond = Math.floor(video.currentTime || 0)
-  const fromSecond = resourceVideoSeekingFromSecond.value
-  if (fromSecond != null && Math.abs(nextSecond - fromSecond) > 2) {
-    if (nextSecond > fromSecond) {
-      void flushResourceVideoSeekLog('SEEK', fromSecond, nextSecond, nextSecond)
-    } else {
-      void flushResourceVideoSeekLog('REPLAY', nextSecond, fromSecond, nextSecond)
-    }
-  } else {
-    resourceVideoLastSecond.value = nextSecond
-  }
-  resourceVideoSeekingFromSecond.value = null
-  resourceVideoEnded.value = false
-}
-
-function handleResourceVideoPause() {
-  if (resourceVideoElementRef.value?.ended || resourceVideoEnded.value) return
-  void flushResourceVideoLog('PAUSE')
-}
-
-function handleResourceVideoEnded() {
-  resourceVideoEnded.value = true
-  void flushResourceVideoLog('END')
-}
-
 function selectVideo(video: VideoItem) {
-  if (isVideoResource(currentResource.value)) void flushResourceVideoLog('PAUSE')
   activeMode.value = 'video'
   activeVideoId.value = video.id
 }
 
 function selectResource(resource: ResourceItem) {
-  const current = currentResource.value
-  if (current && isVideoResource(current) && current.id !== resource.id) void flushResourceVideoLog('PAUSE')
   activeMode.value = isPptResource(resource) ? 'ppt' : 'resource'
   activeResourceId.value = resource.id
-  resetResourceVideoTracking()
 }
 function switchMode(mode: ContentMode) {
-  if (activeMode.value !== mode && isVideoResource(currentResource.value)) void flushResourceVideoLog('PAUSE')
   activeMode.value = mode
   if (mode === 'video' && !currentVideo.value && outline.value?.videos[0]) {
     activeVideoId.value = outline.value.videos[0].id
@@ -369,10 +244,9 @@ function statusClass(status: string): string {
 
 onMounted(fetchOutline)
 watch(() => [route.params.id, route.params.courseId, route.params.lessonId], fetchOutline)
-watch(() => activeResourceId.value, resetResourceVideoTracking)
-onUnmounted(() => {
-  void flushResourceVideoLog('PAUSE')
-})
+watch([activeMode, activeVideoId, activeResourceId], () => {
+  if (mainArea.value) mainArea.value.scrollTop = 0
+}, { flush: 'post' })
 </script>
 
 <template>
@@ -382,31 +256,15 @@ onUnmounted(() => {
 
   <section v-else-if="outline" class="wenshu-lesson-container">
     <header class="lesson-header modern-card">
-      <div class="header-left">
-        <RouterLink class="back-btn" to="/student/courses">
-          <el-icon><ArrowLeft /></el-icon> 返回课程列表
-        </RouterLink>
-        <div class="divider"></div>
-        <div class="course-meta">
-          <h1 class="course-title">{{ courseName }}</h1>
-          <span class="teacher-name">{{ outline.course.semester }}</span>
-        </div>
-      </div>
-
-      <div class="header-right">
-        <div class="progress-info">
-          <span class="progress-label">视频</span>
-          <span class="progress-val">{{ outline.videos.length }}</span>
-        </div>
-        <div class="progress-info">
-          <span class="progress-label">资源</span>
-          <span class="progress-val">{{ outline.resources.length }}</span>
-        </div>
+      <h1>我的课程</h1>
+      <div class="lesson-counts">
+        <span>视频 <strong>{{ outline.videos.length }}</strong></span>
+        <span>资源 <strong>{{ outline.resources.length }}</strong></span>
       </div>
     </header>
 
     <div class="lesson-layout-grid">
-      <main class="lesson-main-area modern-card">
+      <main ref="mainArea" class="lesson-main-area modern-card">
         <div class="toolbar-area">
           <div class="segmented-control" role="tablist" aria-label="课程内容切换">
             <button
@@ -425,24 +283,12 @@ onUnmounted(() => {
         </div>
 
         <section v-if="activeMode === 'video' && currentVideo" class="content-panel video-panel">
-          <div class="premium-video-stage">
-            <div class="glass-play-btn">
-              <el-icon><VideoPlay /></el-icon>
-            </div>
-            <div class="video-overlay-bottom">
-              <h2 class="video-overlay-title">{{ currentVideo.title }}</h2>
-              <p class="video-overlay-meta">
-                <el-icon><Clock /></el-icon>
-                <span v-if="currentVideo.durationSeconds">{{ formatDuration(currentVideo.durationSeconds) }}</span>
-                <span v-if="currentVideo.chapterTitle"> · {{ currentVideo.chapterTitle }}</span>
-              </p>
-            </div>
-          </div>
+          <StudyPlayer :class-id="studentScope.classId" :asset="'VIDEO:'+currentVideo.id" />
 
           <div class="current-lesson-info">
             <div class="info-text">
               <h2 class="lesson-title">{{ currentVideo.title }}</h2>
-              <p class="lesson-desc">{{ currentVideo.description || currentVideo.fileName || '暂无描述' }}</p>
+              <p v-if="currentVideo.description && currentVideo.description !== currentVideo.title" class="lesson-desc">{{ currentVideo.description }}</p>
             </div>
             <div class="info-status">
               <div class="status-chip" :class="statusClass(currentVideo.status)">
@@ -461,21 +307,7 @@ onUnmounted(() => {
 
         <section v-else-if="currentResource" class="content-panel resource-panel">
           <div v-if="isVideoResource(currentResource)" class="resource-video-stage">
-            <video
-              ref="resourceVideoElementRef"
-              class="resource-video-player"
-              :key="currentResource.id"
-              :src="resolveResourceUrl(currentResource.fileUrl)"
-              controls
-              playsinline
-              preload="metadata"
-              @play="handleResourceVideoPlay"
-              @timeupdate="handleResourceVideoTimeUpdate"
-              @seeking="handleResourceVideoSeeking"
-              @seeked="handleResourceVideoSeeked"
-              @pause="handleResourceVideoPause"
-              @ended="handleResourceVideoEnded"
-            ></video>
+            <StudyPlayer :class-id="studentScope.classId" :asset="'RESOURCE:'+currentResource.id" />
           </div>
           <div v-else class="resource-stage">
             <div class="resource-file-icon">
@@ -484,7 +316,7 @@ onUnmounted(() => {
             <div class="resource-stage-copy">
               <span>{{ resourceTypeLabels[currentResource.type] || currentResource.type }}</span>
               <h2>{{ currentResource.title }}</h2>
-              <p>{{ currentResource.fileName || '暂无文件名' }}</p>
+              <p v-if="showStudentFileName(currentResource.fileName, currentResource.title)">{{ currentResource.fileName }}</p>
             </div>
             <button class="resource-open-btn" type="button" :disabled="!currentResource.fileUrl" @click="openResource(currentResource)">
               打开资源
@@ -520,7 +352,7 @@ onUnmounted(() => {
           <RouterLink v-for="task in outline.tasks" :key="task.id" class="task-row" :to="`/student/tasks/${task.id}`">
             <div class="task-info">
               <strong>{{ task.title }}</strong>
-              <span>{{ task.taskType }} · {{ task.deadlineAt ? task.deadlineAt.replace('T', ' ').substring(0, 16) : '无截止日期' }}</span>
+              <span>{{ taskNames[task.taskType] || '任务' }} · {{ task.deadlineAt ? task.deadlineAt.replace('T', ' ').substring(0, 16) : '无截止日期' }}</span>
             </div>
             <div class="task-status">
               <span :class="'status-' + task.status">{{ statusLabel(task.status) }}</span>
@@ -534,9 +366,8 @@ onUnmounted(() => {
         <div class="catalog-header">
           <div>
             <h2 class="catalog-title">课程目录</h2>
-            <p class="catalog-subtitle">按章节查看视频、课件和任务</p>
           </div>
-          <span class="catalog-count">共 {{ catalogNodes.length }} 章</span>
+          <span class="catalog-count">共 {{ chapterCount }} 章</span>
         </div>
 
         <div class="catalog-scroll-area">
@@ -544,7 +375,7 @@ onUnmounted(() => {
             暂无课程目录
           </div>
 
-          <div v-for="node in catalogNodes" :key="node.id ?? node.title" class="chapter-group">
+          <div v-for="node in catalogNodes" :key="node.id ?? node.title" class="chapter-group" :class="{ section: node.parentId != null }">
             <div class="chapter-heading">
               <h3 class="chapter-title">{{ node.title }}</h3>
               <span>{{ node.videos.length + node.ppts.length + node.resources.length + node.tasks.length }} 项</span>
@@ -620,7 +451,7 @@ onUnmounted(() => {
                 </div>
                 <div class="lesson-meta">
                   <strong class="lesson-name">{{ task.title }}</strong>
-                  <span class="lesson-duration">{{ task.taskType }} · {{ statusLabel(task.status) }}</span>
+                  <span class="lesson-duration">{{ taskNames[task.taskType] || '任务' }} · {{ statusLabel(task.status) }}</span>
                 </div>
               </RouterLink>
             </div>
@@ -643,18 +474,18 @@ onUnmounted(() => {
 
 /* =========== 核心设计系统变量 =========== */
 .wenshu-lesson-container {
-  --primary-color: #1A62FF;
-  --primary-hover: #0D50E6;
-  --success-color: #00C48C;
+  --primary-color: var(--el-color-primary);
+  --primary-hover: var(--el-color-primary-dark-2);
+  --success-color: #078661;
   --warning-color: #FF7D00;
   --danger-color: #F53F3F;
-  --text-main: #1D2129;
-  --text-regular: #4E5969;
-  --text-secondary: #86909C;
-  --border-light: #F2F3F5;
+  --text-main: #1d2129;
+  --text-regular: #4e5969;
+  --text-secondary: #637083;
+  --border-light: #edf0f5;
   --bg-white: #FFFFFF;
   --bg-page: transparent;
-  --card-shadow: 0 4px 20px rgba(0, 0, 0, 0.03);
+  --card-shadow: 0 4px 18px rgb(25 40 74 / 4%);
 
   width: 100%;
   height: 100%; 
@@ -673,38 +504,16 @@ onUnmounted(() => {
 }
 
 /* =========== 1. 顶部导航区 =========== */
-.lesson-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 20px 28px;
-  flex-shrink: 0;
-}
-
-.header-left { display: flex; align-items: center; gap: 20px; }
-.back-btn {
-  display: flex; align-items: center; gap: 6px;
-  color: var(--text-secondary); font-size: 14px; font-weight: 600;
-  text-decoration: none; padding: 8px 12px; border-radius: 8px;
-  background: #F7F8FA; transition: 0.3s;
-}
-.back-btn:hover { background: #F0F4FF; color: var(--primary-color); }
-
-.divider { width: 1px; height: 24px; background: var(--border-light); }
-.course-meta { display: flex; flex-direction: column; gap: 4px; }
-.course-title { margin: 0; font-size: 18px; font-weight: 700; color: var(--text-main); }
-.teacher-name { font-size: 12px; color: var(--text-secondary); }
-
-.header-right { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; width: 200px; }
-.progress-info { display: flex; justify-content: space-between; width: 100%; font-size: 13px; font-weight: 600; }
-.progress-label { color: var(--text-secondary); }
-.progress-val { color: var(--primary-color); }
-.course-progress-bar { width: 100%; }
+.lesson-header { flex: none; padding: 18px 24px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.lesson-header h1 { margin: 0; color: var(--text-main); font-size: 22px; font-weight: 600; }
+.lesson-counts { display: flex; gap: 20px; font-size: 14px; color: var(--text-regular); }
+.lesson-counts strong { margin-left: 4px; font-size: 18px; color: var(--primary-color); }
 
 /* =========== 2. 主体布局 =========== */
 .lesson-layout-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
+  grid-template-columns: minmax(0, 1fr) clamp(290px, 26vw, 360px);
+  min-height: 0;
   gap: 20px;
   flex: 1;
   overflow: hidden; /* 保证内部不会撑破这个容器 */
@@ -714,7 +523,10 @@ onUnmounted(() => {
 .lesson-main-area {
   display: flex;
   flex-direction: column;
-  overflow: hidden; /* 锁死左侧卡片的滚动条 */
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .toolbar-area {
@@ -724,7 +536,7 @@ onUnmounted(() => {
 }
 
 .segmented-control {
-  display: inline-flex; background: #F2F3F5; padding: 4px; border-radius: 12px;
+  display: inline-flex; background: #f0f2f6; padding: 4px; border-radius: 12px;
 }
 .segment-btn {
   border: none; background: transparent; padding: 8px 24px; border-radius: 8px;
@@ -748,15 +560,15 @@ onUnmounted(() => {
 .segment-btn.is-active em { background: #E8F0FF; color: var(--primary-color); }
 
 .content-panel {
-  flex: 1; /* 占据剩余全部空间 */
+  flex: 1 0 auto;
   padding: 24px;
   display: flex;
   flex-direction: column;
   gap: 20px;
-  overflow: hidden; /* 防止内部内容溢出 */
+  min-width: 0;
 }
 
-.video-panel {}
+.video-panel :deep(.study-player) { flex: none }
 
 .premium-video-stage {
   width: 100%;
@@ -803,8 +615,8 @@ onUnmounted(() => {
   border-radius: 8px; font-size: 13px; font-weight: 600;
 }
 .status-chip.done { background: #E6FFF7; color: var(--success-color); }
-.status-chip.learning { background: #F0F4FF; color: var(--primary-color); }
-.status-chip.todo { background: #F2F3F5; color: var(--text-secondary); }
+.status-chip.learning { background: #f0f4ff; color: var(--primary-color); }
+.status-chip.todo { background: #f0f2f6; color: var(--text-secondary); }
 
 .resource-panel {
   justify-content: space-between;
@@ -839,7 +651,7 @@ onUnmounted(() => {
   padding: 32px;
   border-radius: 16px;
   background:
-    linear-gradient(135deg, rgba(26, 98, 255, 0.08), rgba(0, 196, 140, 0.08)),
+    linear-gradient(135deg, rgba(59, 108, 255, 0.08), rgba(117, 144, 252, 0.05)),
     #F7F8FA;
 }
 
@@ -962,7 +774,7 @@ onUnmounted(() => {
 .intro-cards-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
 .intro-card { padding: 20px; border-radius: 16px; display: flex; flex-direction: column; gap: 8px; }
 .card-icon { font-size: 24px; margin-bottom: 4px; }
-.primary-light { background: #F0F4FF; }
+.primary-light { background: #f0f4ff; }
 .primary-light .card-icon { color: var(--primary-color); }
 .warning-light { background: #FFF7E8; }
 .warning-light .card-icon { color: var(--warning-color); }
@@ -983,8 +795,7 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 .catalog-title { margin: 0; font-size: 16px; font-weight: 700; color: var(--text-main); }
-.catalog-subtitle { margin: 4px 0 0; color: var(--text-secondary); font-size: 12px; }
-.catalog-count { font-size: 12px; color: var(--text-secondary); background: #F2F3F5; padding: 2px 8px; border-radius: 10px; }
+.catalog-count { font-size: 12px; color: var(--text-secondary); background: #f0f2f6; padding: 2px 8px; border-radius: 10px; }
 
 .section-divider {
   padding: 12px 0 8px;
@@ -1001,7 +812,10 @@ onUnmounted(() => {
 .catalog-scroll-area::-webkit-scrollbar { width: 5px; }
 .catalog-scroll-area::-webkit-scrollbar-thumb { background: #E5E6EB; border-radius: 10px; }
 
-.chapter-group { margin-bottom: 24px; }
+.chapter-group { margin-bottom: 16px; }
+.chapter-group.section { margin-left: 14px; padding-left: 12px; border-left: 2px solid #dce5ff; }
+.chapter-group.section .chapter-title { color: #2955d9; }
+.catalog-count { white-space: nowrap; }
 .chapter-group:last-child { margin-bottom: 0; }
 .chapter-heading {
   display: flex;
@@ -1026,21 +840,21 @@ onUnmounted(() => {
   text-align: left;
 }
 .lesson-item:hover { background: #F7F8FA; }
-.lesson-item.is-active { background: #F0F4FF; border-color: #DCE5FF; }
+.lesson-item.is-active { background: #f0f4ff; border-color: #DCE5FF; }
 
 .lesson-icon-box {
-  width: 32px; height: 32px; border-radius: 8px; background: #F2F3F5;
+  width: 32px; height: 32px; border-radius: 8px; background: #f0f2f6;
   color: var(--text-secondary); display: flex; align-items: center; justify-content: center; font-size: 16px; flex-shrink: 0;
 }
 .lesson-item.is-active .lesson-icon-box { background: var(--primary-color); color: white; }
 .ppt-icon { background: #FFF7E8; color: var(--warning-color); }
-.resource-icon { background: #F2F3F5; color: var(--text-secondary); }
+.resource-icon { background: #f0f2f6; color: var(--text-secondary); }
 .task-icon { background: #E6FFF7; color: var(--success-color); }
 
 .lesson-meta { flex: 1; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .lesson-name { font-size: 13px; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lesson-item.is-active .lesson-name { color: var(--primary-color); }
-.lesson-duration { font-size: 11px; color: var(--text-secondary); display: flex; align-items: center; gap: 4px; }
+.lesson-duration { font-size: 13px; color: var(--text-secondary); display: flex; align-items: center; gap: 4px; }
 
 .lesson-status-icon { width: 20px; display: flex; justify-content: center; }
 .icon-success { color: var(--success-color); font-size: 16px; font-weight: bold; }
@@ -1053,7 +867,7 @@ onUnmounted(() => {
 }
 
 /* =========== 任务列表 =========== */
-.tasks-panel { border-top: 1px solid var(--border-light); padding: 20px 24px 24px; }
+.tasks-panel { flex: none; border-top: 1px solid var(--border-light); padding: 20px 24px 24px; }
 .panel-title-row {
   display: flex;
   align-items: center;
@@ -1069,7 +883,7 @@ onUnmounted(() => {
   color: inherit;
   text-decoration: none;
 }
-.task-row:hover { background: #F0F4FF; }
+.task-row:hover { background: #f0f4ff; }
 .task-info { display: flex; flex-direction: column; gap: 4px; }
 .task-info strong { font-size: 14px; color: var(--text-main); }
 .task-info span { font-size: 12px; color: var(--text-secondary); }
@@ -1082,13 +896,14 @@ onUnmounted(() => {
 
 /* =========== 响应式 =========== */
 @media (max-width: 1024px) {
-  .lesson-layout-grid { grid-template-columns: 1fr; }
+  .wenshu-lesson-container { overflow-y: auto }
+  .lesson-layout-grid { grid-template-columns: 1fr; overflow: visible; flex: none }
+  .lesson-main-area { min-height: 480px; height: 68vh }
   .catalog-sidebar { max-height: 400px; flex: none; }
 }
 
 @media (max-width: 768px) {
-  .lesson-header { flex-direction: column; align-items: stretch; gap: 16px; }
-  .header-right { width: 100%; align-items: flex-start; }
+  .lesson-header { padding: 14px 18px }
   .intro-cards-grid { grid-template-columns: 1fr; }
   .current-lesson-info { flex-direction: column; }
   .toolbar-area { overflow-x: auto; }

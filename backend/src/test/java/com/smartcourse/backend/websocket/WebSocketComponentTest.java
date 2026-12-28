@@ -76,8 +76,14 @@ class WebSocketComponentTest {
     @Test
     void handlerCoversJoinLeaveChatSignalingCloseAndTransportError() throws Exception {
         RoomManager roomManager = mock(RoomManager.class);
-        QaWebSocketHandler handler = new QaWebSocketHandler(roomManager, mock(QaMeetingRepository.class));
+        QaMeetingRepository meetings = mock(QaMeetingRepository.class);
+        var meeting = new com.smartcourse.backend.entity.QaMeeting();
+        meeting.setStudentId(10L);
+        when(meetings.findById(1L)).thenReturn(java.util.Optional.of(meeting));
+        QaWebSocketHandler handler = new QaWebSocketHandler(roomManager, meetings);
         WebSocketSession session = session("ws-1", true);
+        when(roomManager.getMeetingId(session)).thenReturn(null);
+        when(session.getPrincipal()).thenReturn(() -> "10");
 
         handler.afterConnectionEstablished(session);
         handler.handleTextMessage(session, new TextMessage(json(WsMessage.join(1L, 10L, "STUDENT", "Alice"))));
@@ -123,8 +129,14 @@ class WebSocketComponentTest {
     @Test
     void handlerCoversBroadcastAndSignalingFailureBranches() throws Exception {
         RoomManager roomManager = mock(RoomManager.class);
-        QaWebSocketHandler handler = new QaWebSocketHandler(roomManager, mock(QaMeetingRepository.class));
+        QaMeetingRepository meetings = mock(QaMeetingRepository.class);
+        var meeting = new com.smartcourse.backend.entity.QaMeeting();
+        meeting.setStudentId(10L);
+        when(meetings.findById(1L)).thenReturn(java.util.Optional.of(meeting));
+        QaWebSocketHandler handler = new QaWebSocketHandler(roomManager, meetings);
         WebSocketSession session = session("ws-fail", true);
+        when(roomManager.getMeetingId(session)).thenReturn(null);
+        when(session.getPrincipal()).thenReturn(() -> "10");
 
         doThrow(new IllegalStateException("join broadcast failed"))
                 .when(roomManager).broadcast(eq(1L), any(String.class), eq(session));

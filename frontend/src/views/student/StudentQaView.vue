@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import { studentScope } from '../../stores/studentClass'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { 
-  ChatDotRound, Message, Refresh, VideoCamera, ChatLineRound, 
+  ChatDotRound, Message, Refresh, VideoCamera,
   InfoFilled, Timer, Calendar, User, VideoPlay, Delete
 } from '@element-plus/icons-vue'
 import { getStudentClasses, type TeachingClass } from '../../api/classes'
@@ -67,12 +68,10 @@ async function loadData() {
       getStudentQaQuestions(),
     ])
     const meetingRes = await getStudentQaMeetings()
-    classes.value = classRes.data
-    questions.value = questionRes.data
-    liveMeetings.value = meetingRes.data
-    if (!form.classId && classes.value.length > 0) {
-      form.classId = classes.value[0].id
-    }
+    classes.value = classRes.data.filter(c => c.id === studentScope.classId)
+    questions.value = questionRes.data.filter(q => q.classId === studentScope.classId)
+    liveMeetings.value = meetingRes.data.filter(m => m.classId === studentScope.classId)
+    form.classId = studentScope.classId
     if (!selectedDetail.value && questions.value.length > 0) {
       await selectQuestion(questions.value[0])
     }
@@ -83,7 +82,7 @@ async function loadData() {
 
 async function submitQuestion() {
   if (!form.classId || !form.title.trim() || !form.content.trim()) {
-    ElMessage.warning('请选择课程并填写标题和问题内容')
+    ElMessage.warning('请选择教学班并填写标题和问题内容')
     return
   }
   submitting.value = true
@@ -152,39 +151,15 @@ onMounted(loadData)
     
     <!-- 1. 顶部数据看板区 -->
     <header class="qa-dashboard modern-card">
-      <div class="dashboard-intro">
-        <h1 class="page-title">互动答疑</h1>
-        <p class="page-desc">围绕课程向教师提交疑问，或加入实时的视频面对面答疑室。</p>
+      <h1 class="page-title">互动答疑</h1>
+      <div class="summary-counts">
+        <span>待回复 <strong>{{ stats.open }}</strong></span>
+        <span>已回复 <strong>{{ stats.answered }}</strong></span>
+        <span>预约会议 <strong>{{ stats.scheduled }}</strong></span>
       </div>
-
-      <div class="header-actions">
-        <div class="stats-grid">
-          <div class="stat-card">
-            <div class="stat-icon warning-light"><el-icon><Timer /></el-icon></div>
-            <div class="stat-info">
-              <span class="stat-val">{{ stats.open }}</span>
-              <span class="stat-lbl">提问待回复</span>
-            </div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-icon success-light"><el-icon><ChatLineRound /></el-icon></div>
-            <div class="stat-info">
-              <span class="stat-val">{{ stats.answered }}</span>
-              <span class="stat-lbl">提问已回复</span>
-            </div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-icon primary-light"><el-icon><VideoCamera /></el-icon></div>
-            <div class="stat-info">
-              <span class="stat-val">{{ stats.scheduled }}</span>
-              <span class="stat-lbl">预约会议</span>
-            </div>
-          </div>
-        </div>
-        <button class="action-btn ghost" @click="loadData">
-          <el-icon><Refresh /></el-icon> 刷新数据
-        </button>
-      </div>
+      <button class="action-btn ghost" type="button" @click="loadData">
+        <el-icon><Refresh /></el-icon> 刷新
+      </button>
     </header>
 
     <!-- 🌟 2. 视频实时答疑专区 (全新加入) 🌟 -->
@@ -208,7 +183,7 @@ onMounted(loadData)
           <div class="live-card-main">
             <!-- 讲师头像区 -->
             <div class="live-avatar-box">
-              <img :src="`https://api.dicebear.com/7.x/notionists/svg?seed=teacher-${meeting.teacherId}`" class="teacher-avatar" alt="teacher" />
+              <el-avatar :size="42">{{ (meeting.teacherName || '教师').slice(0, 1) }}</el-avatar>
               <div class="teacher-name">{{ meeting.teacherName || `教师 ${meeting.teacherId}` }}</div>
             </div>
             
@@ -270,14 +245,6 @@ onMounted(loadData)
         </div>
         <div class="panel-body">
           <div class="form-group">
-            <el-select v-model="form.classId" class="modern-select" placeholder="选择课程或班级">
-              <el-option
-                v-for="item in classes"
-                :key="item.id"
-                :label="item.className"
-                :value="item.id"
-              />
-            </el-select>
             <div class="teacher-hint">
               <el-icon><InfoFilled /></el-icon> 授课教师：{{ selectedClass?.teacherName || (selectedClass?.teacherId ? `教师 ${selectedClass.teacherId}` : '-') }}
             </div>
@@ -377,8 +344,8 @@ onMounted(loadData)
         </div>
         
         <div class="empty-state" v-else>
-          <img src="https://api.dicebear.com/7.x/shapes/svg?seed=emptyChat&backgroundColor=f4f6f9" alt="Empty" class="empty-img"/>
-          <p>请在左侧选择一个问题查看对话详情</p>
+          <el-empty :image-size="70" description=" " aria-hidden="true" />
+          <p>选择问题查看对话</p>
         </div>
       </article>
 
@@ -392,17 +359,15 @@ onMounted(loadData)
 
 /* =========== 核心设计系统变量 (全站统一) =========== */
 .wenshu-qa-container {
-  --primary-color: #1A62FF;
-  --primary-hover: #0D50E6;
-  --success-color: #00C48C;
+  --success-color: #087d69;
   --warning-color: #FF7D00;
   --danger-color: #F53F3F;
   --text-main: #1D2129;
   --text-regular: #4E5969;
-  --text-secondary: #86909C;
+  --text-secondary: #617087;
   --border-light: #F2F3F5;
   --bg-white: #FFFFFF;
-  --card-shadow: 0 4px 20px rgba(0, 0, 0, 0.03);
+  --card-shadow: 0 4px 20px rgb(14 39 86 / 4%);
 
   flex: 1;
   width: 100%; height: 100%; min-height: 0; 
@@ -412,7 +377,7 @@ onMounted(loadData)
 /* 基础卡片规范 */
 .modern-card {
   background: var(--bg-white);
-  border-radius: 20px;
+  border-radius: 18px;
   box-shadow: var(--card-shadow);
   border: 1px solid var(--border-light);
 }
@@ -428,7 +393,7 @@ onMounted(loadData)
   display: inline-flex; align-items: center; padding: 4px 10px;
   border-radius: 8px; font-size: 12px; font-weight: 600;
 }
-.status-chip.small { padding: 2px 6px; font-size: 11px; border-radius: 4px; }
+.status-chip.small { padding: 2px 6px; font-size: 13px; border-radius: 4px; }
 .status-chip.success { background: #E6FFF7; color: var(--success-color); }
 .status-chip.warning { background: #FFF7E8; color: var(--warning-color); }
 .status-chip.primary { background: #F0F4FF; color: var(--primary-color); }
@@ -439,7 +404,7 @@ onMounted(loadData)
   display: flex; align-items: center; justify-content: center; gap: 6px;
   color: white; border: none; border-radius: 10px; background: var(--primary-color);
   cursor: pointer; font-weight: 600; font-size: 14px;
-  transition: 0.3s; box-shadow: 0 4px 12px rgba(26, 98, 255, 0.2);
+  transition: 0.3s; box-shadow: 0 4px 12px rgba(59, 108, 255, 0.2);
 }
 .primary-btn:hover:not(:disabled) { background: var(--primary-hover); transform: translateY(-1px); }
 .primary-btn:disabled { opacity: 0.6; cursor: not-allowed; box-shadow: none; }
@@ -461,29 +426,30 @@ onMounted(loadData)
   border-color: var(--danger-color);
 }
 
-/* =========== 1. 顶部数据看板 =========== */
 .qa-dashboard {
-  display: flex; justify-content: space-between; align-items: center;
-  padding: 20px 28px; flex-shrink: 0;
+  padding: 16px 24px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  flex-shrink: 0;
+  min-height: 34px;
 }
-.dashboard-intro { flex: 1; }
-.page-title { margin: 0 0 6px 0; font-size: 20px; font-weight: 700; color: var(--text-main); }
-.page-desc { margin: 0; font-size: 13px; color: var(--text-secondary); line-height: 1.5; }
-
-.header-actions { display: flex; align-items: center; gap: 24px; }
-.stats-grid { display: flex; gap: 12px; }
-.stat-card {
-  display: flex; align-items: center; gap: 10px;
-  padding: 12px 16px; background: #F7F8FA; border-radius: 14px; min-width: 120px;
+.page-title {
+  margin: 0 auto 0 0;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--text-main);
 }
-.stat-icon { width: 36px; height: 36px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 18px; }
-.warning-light { background: #FFF7E8; color: var(--warning-color); }
-.success-light { background: #E6FFF7; color: var(--success-color); }
-.primary-light { background: #F0F4FF; color: var(--primary-color); }
-
-.stat-info { display: flex; flex-direction: column; }
-.stat-val { font-size: 20px; font-weight: 800; color: var(--text-main); line-height: 1; margin-bottom: 2px; }
-.stat-lbl { font-size: 11px; color: var(--text-secondary); }
+.summary-counts {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  font-size: 14px;
+  color: #4e5969;
+}
+.summary-counts strong { margin-left: 4px; font-size: 16px; color: var(--text-main); }
 
 /* =========== 🌟 2. 视频实时答疑专栏 🌟 =========== */
 .live-meetings-container {
@@ -507,20 +473,20 @@ onMounted(loadData)
 
 /* 状态：即将开始 */
 .live-card.is-pending {
-  background: linear-gradient(135deg, #F8FAFC 0%, #FFFFFF 100%);
+  background: #F8FAFC;
   border: 1px solid var(--border-light);
 }
 
 /* 状态：正在直播 (带呼吸和渐变) */
 .live-card.is-active {
-  background: linear-gradient(135deg, #F0F4FF 0%, #FFFFFF 100%);
+  background: #F0F4FF;
   border: 1px solid #DCE5FF;
-  box-shadow: 0 8px 24px rgba(26, 98, 255, 0.08);
+  box-shadow: 0 8px 24px rgba(59, 108, 255, 0.08);
 }
 
 .live-badge {
   position: absolute; top: 0; right: 0;
-  background: #FFECE8; color: var(--danger-color); font-size: 11px; font-weight: 700;
+  background: #FFECE8; color: var(--danger-color); font-size: 13px; font-weight: 700;
   padding: 4px 12px; border-bottom-left-radius: 12px; display: flex; align-items: center; gap: 4px;
 }
 .live-dot {
@@ -534,8 +500,8 @@ onMounted(loadData)
 .live-avatar-box {
   display: flex; flex-direction: column; align-items: center; gap: 4px;
 }
-.teacher-avatar { width: 44px; height: 44px; border-radius: 12px; background: #E5E6EB; border: 2px solid white; box-shadow: 0 2px 8px rgba(0,0,0,0.05); }
-.teacher-name { font-size: 11px; color: var(--text-secondary); font-weight: 600; }
+.el-avatar { background: #E0EAFF; color: #2955d9; }
+.teacher-name { font-size: 13px; color: var(--text-secondary); font-weight: 600; }
 
 .live-info-box { display: flex; flex-direction: column; gap: 6px; }
 .live-topic { margin: 0; font-size: 16px; font-weight: 700; color: var(--text-main); }
@@ -558,9 +524,9 @@ onMounted(loadData)
   animation: pulse-ring 2s infinite;
 }
 @keyframes pulse-ring {
-  0% { box-shadow: 0 0 0 0 rgba(26, 98, 255, 0.4); }
-  70% { box-shadow: 0 0 0 6px rgba(26, 98, 255, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(26, 98, 255, 0); }
+  0% { box-shadow: 0 0 0 0 rgba(59, 108, 255, 0.4); }
+  70% { box-shadow: 0 0 0 6px rgba(59, 108, 255, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(59, 108, 255, 0); }
 }
 
 
@@ -597,7 +563,7 @@ onMounted(loadData)
   background-color: #F7F8FA; border-radius: 10px; box-shadow: none; border: 1px solid transparent; padding: 12px 14px; transition: 0.3s; resize: none; font-family: inherit; height: 100%;
 }
 :deep(.el-input__wrapper.is-focus),
-:deep(.el-textarea__inner:focus) { background-color: var(--bg-white); border-color: var(--primary-color); box-shadow: 0 0 0 3px rgba(26, 98, 255, 0.1); }
+:deep(.el-textarea__inner:focus) { background-color: var(--bg-white); border-color: var(--primary-color); box-shadow: 0 0 0 3px rgba(59, 108, 255, 0.1); }
 
 .teacher-hint { font-size: 12px; color: var(--text-secondary); margin-top: 8px; margin-left: 4px; display: flex; align-items: center; gap: 4px; }
 .submit-btn { width: 100%; padding: 12px; font-size: 15px; }
@@ -610,10 +576,10 @@ onMounted(loadData)
   display: flex; flex-direction: column; gap: 8px;
 }
 .question-item:hover { background: var(--bg-white); border-color: #DCE5FF; }
-.question-item.is-active { background: #F0F4FF; border-color: #1A62FF; box-shadow: 0 4px 12px rgba(26,98,255,0.08); }
+.question-item.is-active { background: #F0F4FF; border-color: var(--el-color-primary); box-shadow: 0 4px 12px rgba(26,98,255,0.08); }
 
 .q-item-header { display: flex; justify-content: space-between; align-items: center; }
-.q-time { font-size: 11px; color: var(--text-secondary); }
+.q-time { font-size: 13px; color: var(--text-secondary); }
 .q-title { font-size: 14px; font-weight: 600; color: var(--text-main); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .q-course { font-size: 12px; color: var(--text-secondary); }
 
@@ -649,24 +615,22 @@ onMounted(loadData)
 .empty-state {
   flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
 }
-.empty-img { width: 120px; height: 120px; opacity: 0.8; margin-bottom: 16px; }
+.el-empty { padding: 0; --el-empty-description-margin-top: 0; }
 .empty-state p { color: var(--text-secondary); font-size: 14px; }
 
 /* =========== 响应式 =========== */
 @media (max-width: 1200px) {
-  .qa-main-grid { grid-template-columns: 280px 1fr; }
+  .qa-main-grid { grid-template-columns: 280px 1fr; overflow-y: auto; grid-auto-rows: minmax(390px, 1fr) }
   .detail-col { grid-column: span 2; }
 }
 
 @media (max-width: 768px) {
-  .qa-dashboard { flex-direction: column; align-items: stretch; gap: 16px; }
-  .header-actions { flex-direction: column; align-items: stretch; }
-  .stats-grid { overflow-x: auto; }
   .live-meetings-grid { grid-template-columns: 1fr; }
   .live-card-main { flex-direction: column; align-items: flex-start; }
   .live-card-action { margin-left: 0; margin-top: 12px; width: 100%; }
   .live-card-action button { width: 100%; justify-content: center; }
   .qa-main-grid { grid-template-columns: 1fr; overflow-y: auto; }
+  .detail-col { grid-column: auto; }
   .panel-col { overflow: visible; min-height: 400px; }
 }
 </style>

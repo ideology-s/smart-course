@@ -1,66 +1,21 @@
 package com.smartcourse.backend.service;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.smartcourse.backend.common.BusinessException;
-import java.io.BufferedReader;
-import java.io.IOException;
-import java.io.InputStreamReader;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
-import java.time.Duration;
-import java.util.List;
-import java.util.Map;
-import java.util.function.Consumer;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import java.util.function.Consumer;
 
 @Service
 public class AiChatService {
-
-    private final DifyGatewayService difyGatewayService;
-
-    @Value("${ai.api-key:}")
-    private String apiKey;
-
-    @Value("${ai.model:Pro/moonshotai/Kimi-K2.6}")
-    private String model;
-
-    @Value("${ai.base-url:https://api.siliconflow.cn/v1}")
-    private String baseUrl;
-
-    @Value("${dify.api-key:}")
-    private String difyApiKey;
-
-    @Value("${dify.base-url:http://localhost/v1}")
-    private String difyBaseUrl;
-
-    @Value("${dify.knowledge-graph-workflow-key:}")
-    private String difyKnowledgeGraphWorkflowKey;
-
-    @Value("${dify.course-catalog-workflow-key:}")
-    private String difyCourseCatalogWorkflowKey;
-
-    private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(30))
-            .build();
-
-    public AiChatService(DifyGatewayService difyGatewayService) {
-        this.difyGatewayService = difyGatewayService;
-    }
+    private final AiRouter router;
+    public AiChatService(AiRouter router){this.router=router;}
 
     private static final String SYSTEM_PROMPT = """
-            你是"文枢"智慧课程平台的 AI 学习助理。你的职责是：
+            你是《Python编程与数据分析基础》的课程答疑助理。你的职责是：
             1. 帮助学生解答课程学习中的问题
             2. 分析学生的学习情况并给出建议
             3. 推荐合适的学习资源
             4. 帮助学生复习和巩固知识点
             
-            请用友好、耐心的语气回答问题，适当使用 Markdown 格式（如加粗、列表、代码块）让回答更清晰。
+            用简短中文解释语法、程序错误和示例，按需分行并保留代码缩进。
             回答要简洁明了，避免过长的回复。
             """;
 
@@ -69,6 +24,7 @@ public class AiChatService {
             只输出 JSON，不要任何额外说明。结构：
             {"nodes":[{"name","code","description","difficulty","level","parentCode"}],
              "edges":[{"sourceCode","targetCode","relationType","weight"}]}
+            仅使用草稿编号。根节点 parentCode 为 null 且 level 为 0。边的 weight 必须是 1 到 100 的整数。
             difficulty 限:入门|基础|进阶|综合；relationType 限:CONTAINS|PREREQUISITE|RELATED。
             """;
 
@@ -85,213 +41,21 @@ public class AiChatService {
             5. title 保持适合直接作为课程目录展示的中文标题。
             """;
 
-    public String chat(String userMessage, String context) {
-        if (difyApiKey != null && !difyApiKey.isBlank()) {
-            return difyGatewayService.chat(difyBaseUrl, difyApiKey, buildSystemPrompt(context), userMessage);
-        }
-
-        if (apiKey == null || apiKey.isBlank()) {
-            throw new BusinessException(500, "AI 服务未配置 API Key");
-        }
-
-        try {
-            return requestCompletion(buildSystemPrompt(context), userMessage, 0.7);
-        } catch (IOException e) {
-            throw new BusinessException(500, "AI 服务连接失败: " + e.getMessage());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new BusinessException(500, "AI 服务请求被中断");
-        }
+    private String input(String message,String context){
+        if(context==null||context.isBlank())return message;
+        return "近期对话（仅作参考）"+context.substring(Math.max(0,context.length()-1800))+"\n当前问题："+message;
     }
-
-    public String generateKnowledgeGraphDraft(String context) {
-        if (difyKnowledgeGraphWorkflowKey != null && !difyKnowledgeGraphWorkflowKey.isBlank()) {
-            return difyGatewayService.runWorkflow(
-                    difyBaseUrl,
-                    difyKnowledgeGraphWorkflowKey,
-                    Map.of(
-                            "system_prompt", KNOWLEDGE_GRAPH_SYSTEM_PROMPT,
-                            "course_context", context
-                    )
-            );
-        }
-
-        if (difyApiKey != null && !difyApiKey.isBlank()) {
-            return difyGatewayService.chat(difyBaseUrl, difyApiKey, KNOWLEDGE_GRAPH_SYSTEM_PROMPT, context);
-        }
-
-        if (apiKey == null || apiKey.isBlank()) {
-            throw new BusinessException(500, "AI 服务未配置 API Key");
-        }
-
-        try {
-            return requestCompletion(KNOWLEDGE_GRAPH_SYSTEM_PROMPT, context, 0.5, 2000, Duration.ofSeconds(90));
-        } catch (IOException e) {
-            throw new BusinessException(500, "AI 服务连接失败: " + e.getMessage());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new BusinessException(500, "AI 服务请求被中断");
-        }
+    public String chat(String message,String context){
+        return router.generate(AiScene.CHAT,SYSTEM_PROMPT,input(message,context));
     }
-
-    public String generateCourseCatalogDraft(String context) {
-        if (difyCourseCatalogWorkflowKey != null && !difyCourseCatalogWorkflowKey.isBlank()) {
-            return difyGatewayService.runWorkflow(
-                    difyBaseUrl,
-                    difyCourseCatalogWorkflowKey,
-                    Map.of(
-                            "system_prompt", COURSE_CATALOG_SYSTEM_PROMPT,
-                            "catalog_context", context
-                    )
-            );
-        }
-
-        if (difyApiKey != null && !difyApiKey.isBlank()) {
-            return difyGatewayService.chat(difyBaseUrl, difyApiKey, COURSE_CATALOG_SYSTEM_PROMPT, context);
-        }
-
-        if (apiKey == null || apiKey.isBlank()) {
-            throw new BusinessException(500, "AI 服务未配置 API Key");
-        }
-
-        try {
-            return requestCompletion(COURSE_CATALOG_SYSTEM_PROMPT, context, 0.3, 2000, Duration.ofSeconds(90));
-        } catch (IOException e) {
-            throw new BusinessException(500, "AI 服务连接失败: " + e.getMessage());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new BusinessException(500, "AI 服务请求被中断");
-        }
+    public void chatStream(String message,String context,Consumer<String> sink){
+        router.generate(AiScene.CHAT,SYSTEM_PROMPT,input(message,context),null,sink);
     }
-
-    public void chatStream(String userMessage, String context, Consumer<String> onChunk) {
-        if (difyApiKey != null && !difyApiKey.isBlank()) {
-            onChunk.accept(difyGatewayService.chat(difyBaseUrl, difyApiKey, buildSystemPrompt(context), userMessage));
-            return;
-        }
-
-        if (apiKey == null || apiKey.isBlank()) {
-            throw new BusinessException(500, "AI 服务未配置 API Key");
-        }
-
-        try {
-            String systemPrompt = buildSystemPrompt(context);
-            Map<String, Object> body = Map.of(
-                    "model", model,
-                    "messages", List.of(
-                            Map.of("role", "system", "content", systemPrompt),
-                            Map.of("role", "user", "content", userMessage)
-                    ),
-                    "temperature", 0.7,
-                    "max_tokens", 2048,
-                    "stream", true
-            );
-
-            String jsonBody = MAPPER.writeValueAsString(body);
-
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(baseUrl + "/chat/completions"))
-                    .header("Content-Type", "application/json")
-                    .header("Accept", "text/event-stream")
-                    .header("Authorization", "Bearer " + apiKey)
-                    .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
-                    .timeout(Duration.ofSeconds(60))
-                    .build();
-
-            HttpResponse<java.io.InputStream> response = HTTP_CLIENT.send(request,
-                    HttpResponse.BodyHandlers.ofInputStream());
-
-            if (response.statusCode() != 200) {
-                throw new BusinessException(500, "AI 服务请求失败: HTTP " + response.statusCode());
-            }
-
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    String trimmed = line.trim();
-                    if (trimmed.startsWith("data:")) {
-                        handleStreamLine(trimmed, onChunk);
-                    }
-                }
-            }
-        } catch (IOException e) {
-            throw new BusinessException(500, "AI 服务连接失败: " + e.getMessage());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new BusinessException(500, "AI 服务请求被中断");
-        }
+    public String generateKnowledgeGraphDraft(String context){
+        return router.generate(AiScene.GRAPH,KNOWLEDGE_GRAPH_SYSTEM_PROMPT,context);
     }
-
-    private void handleStreamLine(String line, Consumer<String> onChunk) {
-        String data = line.substring("data:".length()).trim();
-        if (data.isEmpty() || "[DONE]".equals(data)) {
-            return;
-        }
-
-        try {
-            JsonNode root = MAPPER.readTree(data);
-            JsonNode choices = root.get("choices");
-            if (choices == null || choices.isEmpty()) {
-                return;
-            }
-            JsonNode content = choices.get(0).path("delta").path("content");
-            if (!content.isMissingNode() && !content.isNull()) {
-                onChunk.accept(content.asText());
-            }
-        } catch (IOException e) {
-            throw new BusinessException(500, "AI 流式响应解析失败");
-        }
+    public String generateCourseCatalogDraft(String context){
+        return router.generate(AiScene.CATALOG,COURSE_CATALOG_SYSTEM_PROMPT,context);
     }
-
-    private String buildSystemPrompt(String context) {
-        StringBuilder prompt = new StringBuilder(SYSTEM_PROMPT);
-        if (context != null && !context.isBlank()) {
-            prompt.append("\n\n以下是我为你提供的学生相关上下文信息，请在回答时参考这些信息：\n");
-            prompt.append(context);
-        }
-        return prompt.toString();
-    }
-
-    private String requestCompletion(String systemPrompt, String userPrompt, double temperature)
-            throws IOException, InterruptedException {
-        return requestCompletion(systemPrompt, userPrompt, temperature, 2048, Duration.ofSeconds(60));
-    }
-
-    private String requestCompletion(String systemPrompt, String userPrompt, double temperature, int maxTokens, Duration timeout)
-            throws IOException, InterruptedException {
-        Map<String, Object> body = Map.of(
-                "model", model,
-                "messages", List.of(
-                        Map.of("role", "system", "content", systemPrompt),
-                        Map.of("role", "user", "content", userPrompt)
-                ),
-                "temperature", temperature,
-                "max_tokens", maxTokens
-        );
-
-        String jsonBody = MAPPER.writeValueAsString(body);
-
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(baseUrl + "/chat/completions"))
-                .header("Content-Type", "application/json")
-                .header("Authorization", "Bearer " + apiKey)
-                .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
-                .timeout(timeout)
-                .build();
-
-        HttpResponse<String> response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
-
-        if (response.statusCode() != 200) {
-            throw new BusinessException(500, "AI 服务请求失败: HTTP " + response.statusCode());
-        }
-
-        JsonNode root = MAPPER.readTree(response.body());
-        JsonNode choices = root.get("choices");
-        if (choices == null || choices.isEmpty()) {
-            throw new BusinessException(500, "AI 服务返回为空");
-        }
-
-        return choices.get(0).get("message").get("content").asText();
-    }
+    public int timeout(){return router.seconds(AiScene.CHAT);}
 }

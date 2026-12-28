@@ -39,6 +39,25 @@ describe('remaining api wrappers', () => {
     vi.unstubAllGlobals()
   })
 
+  it('keeps roster pages and file operations scoped to the selected semester and class', async () => {
+    const scope = { classId: 35, semester: '2026 秋季' }
+    const student = { ...scope, id: 20, className: '实验班' }
+    const other = { ...student, classId: 21, semester: '2026 春季' }
+    const second = { ...student, id: 23 }
+    requestMock.get.mockResolvedValueOnce({ data: { total: 3, records: [student, other] } })
+      .mockResolvedValueOnce({ data: { total: 3, records: [second] } })
+    await expect(teacherStudentApi.getTeachingRoster(scope)).resolves.toEqual([student, second])
+    expect(requestMock.get).toHaveBeenLastCalledWith('/api/teacher/students', { params: { ...scope, page: 2, pageSize: 500 } })
+    teacherStudentApi.exportTeacherStudents(scope)
+    expect(requestMock.get).toHaveBeenLastCalledWith('/api/teacher/students/export', { params: scope, responseType: 'blob' })
+    const file = new File(['姓名,学号'], 'students.csv')
+    teacherStudentApi.importTeacherStudents(file, scope.classId)
+    const [url, body] = requestMock.post.mock.calls.at(-1)!
+    expect(url).toBe('/api/teacher/students/import')
+    expect(body.get('file')).toBe(file)
+    expect(body.get('classId')).toBe('35')
+  })
+
   it('maps class and course endpoints', () => {
     classApi.getClasses({ page: 2, pageSize: 20, semester: '2026', status: 'OPEN' })
     expect(requestMock.get).toHaveBeenLastCalledWith('/api/classes', {
@@ -65,19 +84,31 @@ describe('remaining api wrappers', () => {
     classApi.getStudentClasses()
     expect(requestMock.get).toHaveBeenLastCalledWith('/api/classes/student')
 
-    const createPayload = { className: 'Class A', semester: '2026', courseName: 'Python' }
+    const createPayload = { className: 'Class A', semester: '2026' }
     classApi.createClass(createPayload)
-    expect(requestMock.post).toHaveBeenLastCalledWith('/api/classes', createPayload)
+    expect(requestMock.post).toHaveBeenLastCalledWith('/api/classes', createPayload, { skipGlobalErrorMessage: true })
 
     const updatePayload = { className: 'Class B' }
     classApi.updateClass(10, updatePayload)
-    expect(requestMock.put).toHaveBeenLastCalledWith('/api/classes/10', updatePayload)
+    expect(requestMock.put).toHaveBeenLastCalledWith('/api/classes/10', updatePayload, { skipGlobalErrorMessage: true })
 
     classApi.deleteClass(10)
-    expect(requestMock.delete).toHaveBeenLastCalledWith('/api/classes/10')
+    expect(requestMock.delete).toHaveBeenLastCalledWith('/api/classes/10', { skipGlobalErrorMessage: true })
 
     classApi.getImportedClasses()
     expect(requestMock.get).toHaveBeenLastCalledWith('/api/classes/imported')
+
+    classApi.archiveClass(10)
+    expect(requestMock.put).toHaveBeenLastCalledWith('/api/classes/10/archive')
+    classApi.joinFoundationClassStudents(10, 301)
+    expect(requestMock.post).toHaveBeenLastCalledWith('/api/classes/10/foundation-classes/301/students')
+    classApi.joinFoundationStudent(10, 22)
+    expect(requestMock.post).toHaveBeenLastCalledWith('/api/classes/10/students', { foundationStudentId: 22 })
+
+    courseApi.getCourse()
+    expect(requestMock.get).toHaveBeenLastCalledWith('/api/course')
+    courseApi.saveCatalog(2, [])
+    expect(requestMock.put).toHaveBeenLastCalledWith('/api/course/chapters', { revision: 2, nodes: [] })
 
     classApi.searchAllStudents()
     expect(requestMock.get).toHaveBeenLastCalledWith('/api/teacher/students/search-all', {
@@ -90,11 +121,12 @@ describe('remaining api wrappers', () => {
     })
 
     const file = new File(['outline'], 'outline.xlsx')
-    courseApi.importCourseOutline(file)
+    courseApi.generateCourseCatalogDraft(700, file)
     const [url, body, config] = requestMock.post.mock.calls.at(-1)!
-    expect(url).toBe('/api/courses/outline/import')
+    expect(url).toBe('/api/ai/course-catalog-draft')
     expect((body as FormData).get('file')).toBe(file)
-    expect(config).toEqual({ headers: { 'Content-Type': 'multipart/form-data' } })
+    expect((body as FormData).get('courseId')).toBe('700')
+    expect(config).toMatchObject({ headers: { 'Content-Type': 'multipart/form-data' }, timeout: 195000, skipGlobalErrorMessage: true })
   })
 
   it('maps learning task, exam, paper and question endpoints', () => {
@@ -115,14 +147,14 @@ describe('remaining api wrappers', () => {
 
     const createTaskPayload = { classId: 10, creatorId: 2, taskTitle: 'Task', taskType: 'HOMEWORK' }
     taskApi.createTask(createTaskPayload)
-    expect(requestMock.post).toHaveBeenLastCalledWith('/api/tasks', createTaskPayload)
+    expect(requestMock.post).toHaveBeenLastCalledWith('/api/tasks', createTaskPayload, { skipGlobalErrorMessage: true })
 
     const updateTaskPayload = { taskTitle: 'Updated' }
     taskApi.updateTask(7, updateTaskPayload)
-    expect(requestMock.put).toHaveBeenLastCalledWith('/api/tasks/7', updateTaskPayload)
+    expect(requestMock.put).toHaveBeenLastCalledWith('/api/tasks/7', updateTaskPayload, { skipGlobalErrorMessage: true })
 
     taskApi.deleteTask(7)
-    expect(requestMock.delete).toHaveBeenLastCalledWith('/api/tasks/7')
+    expect(requestMock.delete).toHaveBeenLastCalledWith('/api/tasks/7', { skipGlobalErrorMessage: true })
 
     const submitPayload = { studentId: 5, submitText: 'answer' }
     taskApi.submitTask(7, submitPayload)
@@ -130,7 +162,7 @@ describe('remaining api wrappers', () => {
 
     const gradePayload = { score: 90, teacherComment: 'good', gradedBy: 2 }
     taskApi.gradeSubmission(8, gradePayload)
-    expect(requestMock.put).toHaveBeenLastCalledWith('/api/submissions/8/grade', gradePayload)
+    expect(requestMock.put).toHaveBeenLastCalledWith('/api/submissions/8/grade', gradePayload, { skipGlobalErrorMessage: true })
 
     paperApi.getPapers({ classId: 10 })
     expect(requestMock.get).toHaveBeenLastCalledWith('/api/papers', { params: { classId: 10 } })
@@ -206,7 +238,7 @@ describe('remaining api wrappers', () => {
     expect(requestMock.get).toHaveBeenLastCalledWith('/api/knowledge/courses')
 
     knowledgeApi.generateKnowledgeGraphDraft(10)
-    expect(requestMock.post).toHaveBeenLastCalledWith('/api/ai/knowledge-graph-draft', { courseId: 10 })
+    expect(requestMock.post).toHaveBeenLastCalledWith('/api/ai/knowledge-graph-draft', { courseId: 10 }, { timeout: 195000, skipGlobalErrorMessage: true })
 
     gradeApi.getGrades({ classId: 1, studentId: 2 })
     expect(requestMock.get).toHaveBeenLastCalledWith('/api/grades', { params: { classId: 1, studentId: 2 } })
@@ -334,18 +366,18 @@ describe('remaining api wrappers', () => {
 
   it('streams ai responses and maps chat endpoint', async () => {
     aiApi.aiChat('hello', 'ctx')
-    expect(requestMock.post).toHaveBeenLastCalledWith('/api/ai/chat', { message: 'hello', context: 'ctx' })
+    expect(requestMock.post).toHaveBeenLastCalledWith('/api/ai/chat', { message: 'hello', context: 'ctx' }, {timeout: 195000})
 
     const encoder = new TextEncoder()
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(encoder.encode('data: first\n\n'))
         controller.enqueue(encoder.encode('data: second\n\n'))
-        controller.enqueue(encoder.encode('data: tail'))
+        controller.enqueue(encoder.encode('data: tail\n\nevent:done\ndata:[DONE]'))
         controller.close()
       },
     })
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, body: stream })
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, body: stream, headers: new Headers({'content-type':'text/event-stream'}) })
     vi.stubGlobal('fetch', fetchMock)
     localStorage.setItem('token', 'token-1')
     const chunks: string[] = []

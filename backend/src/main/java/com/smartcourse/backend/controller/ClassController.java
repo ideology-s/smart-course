@@ -1,5 +1,9 @@
 package com.smartcourse.backend.controller;
 
+import com.smartcourse.backend.service.PythonCourseService;
+import com.smartcourse.backend.service.ClassAccess;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.annotation.Transactional;
 import com.smartcourse.backend.common.ApiResponse;
 import com.smartcourse.backend.common.BusinessException;
 import com.smartcourse.backend.common.PageResult;
@@ -34,6 +38,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/classes")
 public class ClassController {
+    @Autowired private PythonCourseService courses;
+    @Autowired private ClassAccess access;
 
     private final TeachingClassRepository teachingClassRepository;
     private final ClassStudentRepository classStudentRepository;
@@ -52,17 +58,25 @@ public class ClassController {
         this.foundationDataService = foundationDataService;
     }
 
+    @Transactional
     @PostMapping
     public ApiResponse<Map<String, Object>> createClass(
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestBody CreateClassRequest request
     ) {
-        Long teacherId = parseUserId(authorization);
+        Long teacherId = access == null ? parseUserId(authorization) : access.teacherId();
         TeachingClass teachingClass = new TeachingClass();
         teachingClass.setTeacherId(teacherId);
-        teachingClass.setClassName(request.className());
-        teachingClass.setSemester(request.semester());
-        teachingClass.setCourseInfoJson(buildCourseInfoJson(
+        if (courses != null) {
+            if (request.className() == null || request.className().isBlank() || request.semester() == null || request.semester().isBlank())
+                throw new BusinessException(400, "请填写教学班名称和学期");
+            teachingClass.setCourseId(courses.courseId());
+        }
+        if (request.startDate()!=null && request.endDate()!=null && request.endDate().isBefore(request.startDate()))
+            throw new BusinessException(400, "结束日期不能早于开始日期");
+        teachingClass.setClassName(request.className() == null ? null : request.className().trim());
+        teachingClass.setSemester(request.semester() == null ? null : request.semester().trim());
+        teachingClass.setCourseInfoJson(courses != null ? "{}" : buildCourseInfoJson(
                 request.courseName(), request.courseCode(), request.department(),
                 request.credit(), request.hours(), request.examType(),
                 request.teacher(), request.prerequisite(), request.textbook(),
@@ -81,8 +95,9 @@ public class ClassController {
             @RequestParam(defaultValue = "1") Integer page,
             @RequestParam(defaultValue = "10") Integer pageSize
     ) {
-        Long teacherId = parseUserId(authorization);
+        Long teacherId = access == null ? parseUserId(authorization) : access.teacherId();
         List<Map<String, Object>> allRecords = teachingClassRepository.findByTeacherIdAndDeletedFalse(teacherId).stream()
+                .filter(tc -> courses == null || courses.active(tc))
                 .filter(tc -> !"IMPORTED".equals(tc.getClassType()))
                 .map(this::toClassSummary)
                 .toList();
@@ -103,21 +118,24 @@ public class ClassController {
         return ApiResponse.success(foundationDataService.activeClasses().stream()
                 .map(foundationDataService::classSummary)
                 .toList());
-    }
+    }
+
     @GetMapping("/{classId}")
     public ApiResponse<Map<String, Object>> getClassDetail(
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @PathVariable Long classId
     ) {
-        Long teacherId = parseUserId(authorization);
+        Long teacherId = access == null ? parseUserId(authorization) : access.teacherId();
         return ApiResponse.success(toClassSummary(findTeacherClass(classId, teacherId)));
     }
 
+    @Transactional
     @PostMapping("/{classId}/students")
     public ApiResponse<ClassStudent> addStudent(@PathVariable Long classId, @RequestBody AddClassStudentRequest request) {
         teachingClassRepository.findById(classId)
                 .filter(tc -> !Boolean.TRUE.equals(tc.getDeleted()))
                 .orElseThrow(() -> new BusinessException(404, "班级不存在"));
+        if (access != null) access.manage(classId);
         Long studentId = resolveStudentId(request);
         classStudentRepository.findByClassIdAndStudentIdAndDeletedFalse(classId, studentId)
                 .ifPresent(existing -> {
@@ -132,11 +150,13 @@ public class ClassController {
         return ApiResponse.success(classStudentRepository.save(classStudent));
     }
 
+    @Transactional
     @PostMapping("/{classId}/foundation-classes/{foundationClassId}/students")
     public ApiResponse<Map<String, Object>> addFoundationClassStudents(@PathVariable Long classId, @PathVariable Long foundationClassId) {
         teachingClassRepository.findById(classId)
                 .filter(tc -> !Boolean.TRUE.equals(tc.getDeleted()))
                 .orElseThrow(() -> new BusinessException(404, "班级不存在"));
+        if (access != null) access.manage(classId);
         List<FoundationStudent> students = foundationDataService.studentsInFoundationClass(foundationClassId);
         int added = 0;
         int skipped = 0;
@@ -159,36 +179,41 @@ public class ClassController {
         result.put("skippedCount", skipped);
         result.put("totalCount", students.size());
         return ApiResponse.success(result);
-    }
+    }
+
     @GetMapping("/{classId}/students")
     public ApiResponse<PageResult<ClassStudent>> listStudents(
             @PathVariable Long classId,
             @RequestParam(defaultValue = "1") Integer page,
             @RequestParam(defaultValue = "10") Integer pageSize
     ) {
+        if (access != null) access.manage(classId);
         List<ClassStudent> records = classStudentRepository.findByClassIdAndDeletedFalse(classId);
         return ApiResponse.success(new PageResult<>(records, page, pageSize, (long) records.size()));
     }
 
+    @Transactional
     @PutMapping("/{classId}")
     public ApiResponse<Map<String, Object>> updateClass(
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @PathVariable Long classId,
             @RequestBody UpdateClassRequest request
     ) {
-        Long teacherId = parseUserId(authorization);
+        Long teacherId = access == null ? parseUserId(authorization) : access.teacherId();
         TeachingClass teachingClass = findTeacherClass(classId, teacherId);
         if (request.className() != null) {
-            teachingClass.setClassName(request.className());
+            if (request.className().isBlank()) throw new BusinessException(400, "请填写教学班名称");
+            teachingClass.setClassName(request.className().trim());
         }
         if (request.semester() != null) {
-            teachingClass.setSemester(request.semester());
+            if (request.semester().isBlank()) throw new BusinessException(400, "请填写学期");
+            teachingClass.setSemester(request.semester().trim());
         }
-        if (request.courseName() != null || request.courseCode() != null || request.department() != null
+        if (courses == null && (request.courseName() != null || request.courseCode() != null || request.department() != null
                 || request.credit() != null || request.hours() != null || request.examType() != null
                 || request.teacher() != null || request.prerequisite() != null || request.textbook() != null
                 || request.courseDescription() != null || request.coverUrl() != null
-                || request.catalogNodes() != null) {
+                || request.catalogNodes() != null)) {
             java.util.Map<String, Object> existing = parseCourseInfoJson(teachingClass.getCourseInfoJson());
             if (request.courseName() != null) existing.put("courseName", request.courseName());
             if (request.courseCode() != null) existing.put("courseCode", request.courseCode());
@@ -210,6 +235,9 @@ public class ClassController {
         if (request.endDate() != null) {
             teachingClass.setEndDate(request.endDate());
         }
+        if (teachingClass.getStartDate()!=null && teachingClass.getEndDate()!=null
+                && teachingClass.getEndDate().isBefore(teachingClass.getStartDate()))
+            throw new BusinessException(400, "结束日期不能早于开始日期");
         return ApiResponse.success(toClassSummary(teachingClassRepository.save(teachingClass)));
     }
 
@@ -218,19 +246,20 @@ public class ClassController {
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @PathVariable Long classId
     ) {
-        Long teacherId = parseUserId(authorization);
+        Long teacherId = access == null ? parseUserId(authorization) : access.teacherId();
         TeachingClass teachingClass = findTeacherClass(classId, teacherId);
         teachingClass.setDeleted(true);
         teachingClassRepository.save(teachingClass);
         return ApiResponse.success();
     }
 
+    @Transactional
     @PutMapping("/{classId}/archive")
     public ApiResponse<Map<String, Object>> archiveClass(
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @PathVariable Long classId
     ) {
-        Long teacherId = parseUserId(authorization);
+        Long teacherId = access == null ? parseUserId(authorization) : access.teacherId();
         TeachingClass teachingClass = findTeacherClass(classId, teacherId);
         teachingClass.setStatus("ARCHIVED");
         return ApiResponse.success(toClassSummary(teachingClassRepository.save(teachingClass)));
@@ -238,6 +267,7 @@ public class ClassController {
 
     @DeleteMapping("/{classId}/students/{studentId}")
     public ApiResponse<Void> removeStudent(@PathVariable Long classId, @PathVariable Long studentId) {
+        if (access != null) access.manage(classId);
         ClassStudent classStudent = classStudentRepository.findByClassIdAndStudentIdAndDeletedFalse(classId, studentId)
                 .orElseThrow(() -> new BusinessException(404, "学生不在该班级中"));
         classStudent.setDeleted(true);
@@ -245,17 +275,20 @@ public class ClassController {
         return ApiResponse.success();
     }
 
+    @Transactional
     @PostMapping("/join")
     public ApiResponse<TeachingClass> joinByInviteCode(
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestBody JoinClassRequest request
     ) {
+        if (access != null) access.studentId();
         String inviteCode = request.inviteCode();
         if (inviteCode == null || inviteCode.isBlank()) {
             throw new BusinessException(400, "邀请码不能为空");
         }
 
-        TeachingClass teachingClass = teachingClassRepository.findByInviteCodeAndDeletedFalse(inviteCode)
+        TeachingClass teachingClass = teachingClassRepository.findByInviteCodeAndDeletedFalse(inviteCode.trim())
+                .filter(tc -> courses == null || courses.active(tc))
                 .orElseThrow(() -> new BusinessException(404, "邀请码无效或班级不存在"));
 
         if (!"OPEN".equals(teachingClass.getStatus())) {
@@ -287,23 +320,26 @@ public class ClassController {
             @RequestHeader(value = "Authorization", required = false) String authorization
     ) {
         Long studentId = parseUserId(authorization);
+        if (access != null) access.studentId();
         List<ClassStudent> relations = classStudentRepository.findByStudentIdAndDeletedFalse(studentId);
         List<Map<String, Object>> result = new ArrayList<>();
         for (ClassStudent cs : relations) {
-            if (!Boolean.TRUE.equals(cs.getDeleted())) {
+            if (!Boolean.TRUE.equals(cs.getDeleted()) && (courses == null || "ACTIVE".equals(cs.getStatus()))) {
                 teachingClassRepository.findById(cs.getClassId())
                         .filter(tc -> !Boolean.TRUE.equals(tc.getDeleted()))
+                        .filter(tc -> courses == null || courses.active(tc) && "OPEN".equals(tc.getStatus()))
                         .ifPresent(tc -> {
                             Map<String, Object> item = new LinkedHashMap<>();
                             item.put("id", tc.getId());
                             item.put("teacherId", tc.getTeacherId());
                             item.put("className", tc.getClassName());
                             item.put("semester", tc.getSemester());
-                            item.put("courseInfoJson", tc.getCourseInfoJson());
+                            item.put("courseId", tc.getCourseId());
+                            item.put("courseInfoJson", courses == null ? tc.getCourseInfoJson() : courses.encode(courses.studentCourseInfo(tc)));
                             item.put("startDate", tc.getStartDate());
                             item.put("endDate", tc.getEndDate());
                             item.put("status", tc.getStatus());
-                            item.put("inviteCode", tc.getInviteCode());
+
                             item.put("classType", tc.getClassType());
                             // 查询教师名称
                             userRepository.findById(tc.getTeacherId())
@@ -341,13 +377,13 @@ public class ClassController {
     private TeachingClass findTeacherClass(Long classId, Long teacherId) {
         return teachingClassRepository.findById(classId)
                 .filter(tc -> !Boolean.TRUE.equals(tc.getDeleted()))
-                .filter(tc -> teacherId.equals(tc.getTeacherId()))
+                .filter(tc -> teacherId.equals(tc.getTeacherId()) && (courses == null || courses.active(tc)))
                 .orElseThrow(() -> new BusinessException(404, "班级不存在"));
     }
 
     private Map<String, Object> toClassSummary(TeachingClass teachingClass) {
         LinkedHashMap<String, Object> summary = new LinkedHashMap<>();
-        Map<String, Object> courseInfo = parseCourseInfoJson(teachingClass.getCourseInfoJson());
+        Map<String, Object> courseInfo = courses != null ? courses.courseInfo(teachingClass) : parseCourseInfoJson(teachingClass.getCourseInfoJson());
         String teacherName = resolveTeacherName(teachingClass.getTeacherId());
         courseInfo.put("teacher", teacherName);
         summary.put("id", teachingClass.getId());
@@ -355,7 +391,8 @@ public class ClassController {
         summary.put("teacherName", teacherName);
         summary.put("className", teachingClass.getClassName());
         summary.put("semester", teachingClass.getSemester());
-        summary.put("courseInfoJson", teachingClass.getCourseInfoJson());
+        summary.put("courseId", teachingClass.getCourseId());
+        summary.put("courseInfoJson", courses == null ? teachingClass.getCourseInfoJson() : courses.encode(courseInfo));
         summary.put("courseInfo", courseInfo);
         summary.put("startDate", teachingClass.getStartDate());
         summary.put("endDate", teachingClass.getEndDate());

@@ -1,247 +1,141 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { Close, Plus } from '@element-plus/icons-vue'
+import { computed, reactive, ref, watch } from 'vue'
+import { teaching } from '../../stores/teaching'
+import { chapterTitle, useCourseKnowledge } from '../../stores/knowledgeHub'
 
-interface KnowledgeSuggestion {
-  id?: number | string
-  name: string
-  chapter?: string
-}
-
-const props = withDefaults(defineProps<{
-  modelValue: string[]
-  suggestions?: KnowledgeSuggestion[]
-  placeholder?: string
-  hint?: string
+const props = defineProps<{
+  chapterId?: number | null
   disabled?: boolean
-  maxSuggestions?: number
-}>(), {
-  suggestions: () => [],
-  placeholder: '输入知识点后回车',
-  hint: '',
-  disabled: false,
-  maxSuggestions: 8,
-})
-
-const emit = defineEmits<{
-  'update:modelValue': [value: string[]]
+  compact?: boolean
+  activeOnly?: boolean
+  placeholder?: string
+  // Catalog moves require a separate confirmation and a single target node.
+  moveTo?: number
 }>()
+const selected = defineModel<number[]>({ required: true })
+const emit = defineEmits<{ created: [id: number] }>()
+const { nodes, confirmed, knowledgeNames, loading, error, refreshKnowledge, addKnowledge } = useCourseKnowledge()
+const chapters = computed(() => teaching.course?.catalogNodes ?? [])
+const chapter = ref<number>()
+watch(() => props.chapterId, id => { chapter.value = id ?? undefined }, { immediate: true })
 
-const draft = ref('')
-const isFocused = ref(false)
-const inputRef = ref<HTMLInputElement | null>(null)
-
-const normalizeTag = (value: string) => value.replace(/\s+/g, ' ').trim()
-const splitTags = (value: string) => value
-  .split(/[、,，;；\n]/)
-  .map(normalizeTag)
-  .filter(Boolean)
-
-const emitTags = (tags: string[]) => {
-  const seen = new Set<string>()
-  const normalized = tags
-    .map(normalizeTag)
-    .filter((tag) => {
-      const key = tag.toLowerCase()
-      if (!tag || seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
-  emit('update:modelValue', normalized)
+const search = ref('')
+const filter = (value: string) => { search.value = value }
+const choices = computed(() => {
+  const keyword = search.value.trim().toLowerCase()
+  const source = props.moveTo ? nodes.value.filter(n => n.status !== 'DISABLED' && n.catalogNodeId !== props.moveTo)
+    : props.compact && !props.activeOnly ? nodes.value.filter(n => n.status !== 'DRAFT') : confirmed.value
+  return source.filter(node => (!chapter.value || node.catalogNodeId === chapter.value)
+    && [node.nodeName, node.nodeCode].some(text => text?.toLowerCase().includes(keyword)))
+})
+const retained = computed(() => selected.value.filter(id => !choices.value.some(node => node.id === id)))
+function select(values: number[]) {
+  const allowed = new Set([...choices.value.map(node => node.id), ...selected.value])
+  selected.value = [...new Set(values)].filter(id => allowed.has(id))
 }
-
-const addTags = (values: string[]) => {
-  if (props.disabled) return
-  emitTags([...props.modelValue, ...values])
+const dialog = ref(false)
+const saving = ref(false)
+const failure = ref('')
+const form = reactive({ nodeName: '', catalogNodeId: undefined as number | undefined, difficulty: '基础', description: '' })
+function openCreate() {
+  Object.assign(form, { nodeName: search.value.trim(), catalogNodeId: props.moveTo ?? chapter.value ?? props.chapterId ?? undefined,
+    difficulty: '基础', description: '' })
+  failure.value = ''
+  dialog.value = true
 }
-
-const commitDraft = () => {
-  const tags = splitTags(draft.value)
-  if (!tags.length) return
-  addTags(tags)
-  draft.value = ''
-}
-
-const removeTag = (tag: string) => {
-  if (props.disabled) return
-  emitTags(props.modelValue.filter((item) => item !== tag))
-}
-
-const focusInput = () => {
-  if (!props.disabled) inputRef.value?.focus()
-}
-
-const handlePaste = (event: ClipboardEvent) => {
-  const text = event.clipboardData?.getData('text') ?? ''
-  if (!text) return
-  event.preventDefault()
-  const tags = splitTags(text)
-  if (tags.length) addTags(tags)
-}
-
-const handleKeydown = (event: KeyboardEvent) => {
-  if (event.key === 'Enter' || event.key === ',' || event.key === '，' || event.key === ';' || event.key === '；') {
-    event.preventDefault()
-    commitDraft()
+async function create() {
+  const course = teaching.course
+  const name = form.nodeName.trim()
+  if (!course?.canEdit || saving.value) return
+  if (!form.catalogNodeId || !name) {
+    failure.value = '请填写知识点名称并选择章节'
     return
   }
-  if (event.key === 'Backspace' && !draft.value && props.modelValue.length) {
-    removeTag(props.modelValue[props.modelValue.length - 1])
+  saving.value = true
+  try {
+    const node = await addKnowledge({ ...form, nodeName: name, catalogNodeId: form.catalogNodeId,
+      courseId: course.id, status: 'CONFIRMED' })
+    if (!props.moveTo) selected.value = [...new Set([...selected.value, node.id])]
+    dialog.value = false
+    emit('created', node.id)
+  } catch {
+    failure.value = '未能确认新增结果，请检查章节、名称或刷新图谱。'
+  } finally {
+    saving.value = false
   }
 }
-
-const availableSuggestions = computed(() => {
-  const selected = new Set(props.modelValue.map((tag) => tag.toLowerCase()))
-  return props.suggestions
-    .filter((item) => item.name && !selected.has(item.name.toLowerCase()))
-    .slice(0, props.maxSuggestions)
-})
 </script>
 
 <template>
-  <div class="knowledge-tag-field" :class="{ focused: isFocused, disabled }">
-    <div class="knowledge-tag-box" @click="focusInput">
-      <span v-for="tag in modelValue" :key="tag" class="knowledge-tag">
-        {{ tag }}
-        <button v-if="!disabled" type="button" @click.stop="removeTag(tag)">
-          <el-icon><Close /></el-icon>
-        </button>
-      </span>
-      <input
-        ref="inputRef"
-        v-model="draft"
-        :disabled="disabled"
-        :placeholder="modelValue.length ? '' : placeholder"
-        @blur="isFocused = false; commitDraft()"
-        @focus="isFocused = true"
-        @keydown="handleKeydown"
-        @paste="handlePaste"
-      >
+  <div class="knowledge-picker" :class="{ compact }">
+    <div v-if="error" class="retry" role="alert">{{ error }}
+      <el-button link type="primary" @click="refreshKnowledge">重新加载</el-button>
     </div>
-    <div v-if="availableSuggestions.length && !disabled" class="knowledge-suggestions">
-      <button v-for="item in availableSuggestions" :key="item.id ?? item.name" type="button" @click="addTags([item.name])">
-        <el-icon><Plus /></el-icon>
-        <span>{{ item.name }}</span>
-        <em v-if="item.chapter">{{ item.chapter }}</em>
-      </button>
+    <div class="picker-row">
+      <el-select v-if="!compact && !disabled" v-model="chapter" clearable filterable placeholder="全部章节"
+        class="picker-chapter" aria-label="按章节筛选知识点">
+        <el-option v-for="c in chapters" :key="c.id" :value="c.id" :label="c.title" />
+      </el-select>
+      <el-select :model-value="selected" multiple filterable clearable :multiple-limit="moveTo ? 1 : 0"
+        :loading="loading" :disabled="disabled || !!error" :filter-method="filter" :reserve-keyword="false"
+        :collapse-tags="compact" collapse-tags-tooltip :max-collapse-tags="1" aria-label="知识点"
+        :placeholder="placeholder || (compact ? '全部知识点' : '搜索名称或编码')"
+        @visible-change="(visible: boolean) => { if (!visible) search = '' }" @update:model-value="select">
+        <el-option v-for="id in retained" v-show="false" :key="id" :value="id" :label="knowledgeNames([id])[0]" />
+        <el-option v-for="node in choices" :key="node.id" :value="node.id" :label="knowledgeNames([node.id])[0]">
+          {{ knowledgeNames([node.id])[0] }}
+          <small class="option-info">{{ node.nodeCode }} · {{ chapterTitle(node.catalogNodeId) }}</small>
+        </el-option>
+        <template #empty><div class="picker-empty">{{ loading ? '正在加载知识点…' : '暂无匹配的知识点' }}</div></template>
+        <template v-if="!choices.length && retained.length && !loading" #footer>暂无匹配的知识点</template>
+      </el-select>
     </div>
-    <p v-if="hint" class="knowledge-tag-hint">{{ hint }}</p>
+    <div v-if="!compact && !disabled" class="picker-meta">
+      <span>已选 {{ selected.length }} 个{{ chapter ? ' · 清除章节可跨章选择' : '' }}</span>
+      <el-button v-if="teaching.course?.canEdit" link type="primary" :disabled="loading || !!error" @click="openCreate">＋新增知识点</el-button>
+    </div>
+    <el-dialog v-if="dialog" v-model="dialog" title="新增知识点" append-to-body width="min(480px, 94vw)" :close-on-click-modal="false">
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item label="知识点名称" required><el-input v-model="form.nodeName" maxlength="100" /></el-form-item>
+        <el-form-item label="所属章节" required>
+          <el-select v-model="form.catalogNodeId" :disabled="!!moveTo" filterable>
+            <el-option v-for="c in chapters" :key="c.id" :value="c.id" :label="c.title" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="难度">
+          <el-radio-group v-model="form.difficulty">
+            <el-radio v-for="level in ['入门', '基础', '进阶', '综合']" :key="level" :value="level">{{ level }}</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="说明"><el-input v-model="form.description" type="textarea" maxlength="500" /></el-form-item>
+      </el-form>
+      <small>提交后立即加入课程公共图谱，编码由系统分配。</small>
+      <div v-if="failure" role="alert" class="retry">{{ failure }}</div>
+      <template #footer>
+        <el-button @click="dialog = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="create">{{ moveTo ? '确认新增' : '新增并选中' }}</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <style scoped>
-.knowledge-tag-field {
-  width: 100%;
+.knowledge-picker { width: 100%; min-width: 0; line-height: 1.5; }
+.picker-row, .picker-meta, .retry { display: flex; gap: 8px; align-items: center; }
+.picker-row { flex-wrap: wrap; }
+.picker-row > .el-select { flex: 2 1 180px; min-width: 0; width: auto; }
+.picker-row > .picker-chapter { flex: 1 1 140px; }
+.picker-meta { justify-content: space-between; font-size: 12px; color: #607385; margin-top: 5px; }
+.retry { font-size: 13px; color: #984229; margin-bottom: 4px; }
+.option-info { margin-left: 12px; color: #607385; font-weight: 400; }
+.picker-empty { text-align: center; padding: 12px; color: #607385; font-size: 13px; }
+.knowledge-picker :deep(.el-select__selected-item .el-tag) {
+  --el-tag-text-color: #07594f;
+  --el-tag-bg-color: #e8f6f2;
+  --el-tag-border-color: #bfdfd8;
+  color: var(--el-tag-text-color);
+  font-weight: 500;
 }
-
-.knowledge-tag-box {
-  display: flex;
-  min-height: 44px;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 7px 10px;
-  border: 1px solid #dce4f0;
-  border-radius: 7px;
-  background: #ffffff;
-  transition: border-color .16s ease, box-shadow .16s ease;
-  box-sizing: border-box;
-  cursor: text;
-}
-
-.knowledge-tag-field.focused .knowledge-tag-box {
-  border-color: #2fb8aa;
-  box-shadow: 0 0 0 2px rgba(47, 184, 170, .12);
-}
-
-.knowledge-tag-field.disabled .knowledge-tag-box {
-  background: #f8fafc;
-  cursor: default;
-}
-
-.knowledge-tag {
-  display: inline-flex;
-  height: 28px;
-  align-items: center;
-  gap: 6px;
-  padding: 0 8px 0 10px;
-  border: 1px solid #bdeee6;
-  border-radius: 6px;
-  background: #f0fdfa;
-  color: #0f8f7f;
-  font-size: 13px;
-  font-weight: 700;
-  line-height: 1;
-}
-
-.knowledge-tag button {
-  display: inline-flex;
-  width: 16px;
-  height: 16px;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: rgba(15, 143, 127, .12);
-  color: #0f8f7f;
-  cursor: pointer;
-}
-
-.knowledge-tag button:hover {
-  background: rgba(15, 143, 127, .2);
-}
-
-.knowledge-tag-box input {
-  min-width: 180px;
-  flex: 1;
-  height: 28px;
-  border: 0;
-  outline: 0;
-  color: #14213d;
-  font-size: 14px;
-}
-
-.knowledge-tag-box input::placeholder {
-  color: #a8b3c3;
-}
-
-.knowledge-suggestions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.knowledge-suggestions button {
-  display: inline-flex;
-  min-height: 28px;
-  align-items: center;
-  gap: 5px;
-  padding: 0 9px;
-  border: 1px solid #dbe7f3;
-  border-radius: 6px;
-  background: #fbfdff;
-  color: #42526e;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.knowledge-suggestions button:hover {
-  border-color: #93d8d1;
-  color: #0f8f7f;
-  background: #f0fdfa;
-}
-
-.knowledge-suggestions em {
-  color: #94a3b8;
-  font-style: normal;
-}
-
-.knowledge-tag-hint {
-  margin: 8px 0 0;
-  color: #64748b;
-  font-size: 12px;
-  line-height: 1.6;
-}
+.knowledge-picker :deep(.el-select__input:focus-visible) { outline: none; }
+.knowledge-picker :deep(.el-select__wrapper.is-focused) { outline: 2px solid var(--el-color-primary); outline-offset: -1px; }
 </style>

@@ -68,7 +68,7 @@ export interface PageResult<T> {
   total: number
 }
 
-export function getResources(params?: { page?: number; pageSize?: number; classId?: number; resourceType?: string; keyword?: string }) {
+export function getResources(params?: { page?: number; pageSize?: number; knowledgeNodeIds?: string; classId?: number; resourceType?: string; keyword?: string }) {
   return request.get<any, { code: number; data: PageResult<CourseResource> }>('/api/resources', { params })
 }
 

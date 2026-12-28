@@ -8,6 +8,35 @@ import java.math.BigDecimal;
 @Entity
 @Table(name = "exam_paper")
 public class ExamPaper extends BaseEntity {
+    @Column(name = "paper_status", length = 16)
+    private String status = "READY";
+
+    @Column(name = "paper_revision")
+    private Integer revision = 1;
+
+    @Column(name = "instructions", columnDefinition = "text")
+    private String instructions;
+
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
+    @Column(name = "summary_json", columnDefinition = "json")
+    private String summaryJson;
+
+    public String getStatus() {
+        return status == null ? ("DRAFT".equals(generateType) ? "DRAFT" : "READY") : status;
+    }
+    public void setStatus(String status) { this.status = status; }
+    public Integer getRevision() { return revision == null ? 1 : revision; }
+    public void setRevision(Integer revision) { this.revision = revision; }
+    public String getInstructions() { return instructions; }
+    public void setInstructions(String instructions) { this.instructions = instructions; }
+    public String getSummaryJson() { return summaryJson; }
+    public void setSummaryJson(String summaryJson) { this.summaryJson = summaryJson; }
+    @Column(name = "course_id")
+    private Long courseId;
+
+    public Long getCourseId() { return courseId; }
+    public void setCourseId(Long courseId) { this.courseId = courseId; }
+
 
     @Column(name = "class_id")
     private Long classId;
@@ -24,6 +53,7 @@ public class ExamPaper extends BaseEntity {
     @Column(name = "duration_minutes")
     private Integer durationMinutes;
 
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
     @Column(name = "rule_json", columnDefinition = "json")
     private String ruleJson;
 

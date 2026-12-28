@@ -93,8 +93,12 @@ class ControllerBranchTargetCoverageTest {
         ClassStudentRepository classStudentRepository = mock(ClassStudentRepository.class);
         UserRepository userRepository = mock(UserRepository.class);
         StudentProfileRepository profileRepository = mock(StudentProfileRepository.class);
+        var foundationData = mock(com.smartcourse.backend.service.FoundationDataService.class);
+        var admin = new com.smartcourse.backend.entity.FoundationClass();
+        when(foundationData.activeClasses()).thenReturn(List.of(admin, new com.smartcourse.backend.entity.FoundationClass(), new com.smartcourse.backend.entity.FoundationClass()));
+        when(foundationData.classSummary(any())).thenReturn(Map.of("college","Software","major","CS"));
         ClassController controller = new ClassController(
-                classRepository, classStudentRepository, userRepository, profileRepository
+                classRepository, classStudentRepository, userRepository, foundationData
         );
 
         TeachingClass course = teachingClass(1L, 7L, "Core Course", "COURSE");
@@ -172,8 +176,12 @@ class ControllerBranchTargetCoverageTest {
         UserRepository userRepository = mock(UserRepository.class);
         StudentProfileRepository profileRepository = mock(StudentProfileRepository.class);
         PasswordEncoder passwordEncoder = mock(PasswordEncoder.class);
+        var foundationData = mock(com.smartcourse.backend.service.FoundationDataService.class);
+        var entry = new com.smartcourse.backend.entity.FoundationStudent();
+        when(foundationData.activeStudents()).thenReturn(List.of(entry));
+        when(foundationData.studentSummary(entry)).thenReturn(Map.of("name","Alice","studentNo","s005"));
         TeacherStudentController controller = new TeacherStudentController(
-                classRepository, classStudentRepository, userRepository, profileRepository, passwordEncoder
+                classRepository, classStudentRepository, userRepository, profileRepository, passwordEncoder, foundationData
         );
 
         TeachingClass course = teachingClass(10L, 7L, "Branch Class", "COURSE");
@@ -204,7 +212,7 @@ class ControllerBranchTargetCoverageTest {
         assertThat(controller.searchAllStudents("missing").getData()).isEmpty();
 
         when(profileRepository.findByStudentNoAndDeletedFalse("s051")).thenReturn(Optional.empty());
-        when(passwordEncoder.encode("123456")).thenReturn("default-hash");
+        when(passwordEncoder.encode(org.mockito.ArgumentMatchers.anyString())).thenReturn("default-hash");
         when(userRepository.save(any(User.class))).thenAnswer(invocation -> {
             User saved = invocation.getArgument(0);
             saved.setId(51L);
@@ -215,7 +223,9 @@ class ControllerBranchTargetCoverageTest {
                 "No Class", "s051", null, null, null, null, null, null
         )).getData();
         assertThat(created).containsEntry("email", "").containsEntry("school", "");
-        verify(passwordEncoder).encode("123456");
+        String initial = (String) created.get("initialPassword");
+        assertThat(initial).matches("[a-zA-Z0-9_-]{24}");
+        verify(passwordEncoder).encode(initial);
 
         assertThatThrownBy(() -> controller.createStudent("Bearer user-7", new CreateTeacherStudentRequest(
                 "Name", null, null, null, null, null, null, null
@@ -232,15 +242,19 @@ class ControllerBranchTargetCoverageTest {
 
         Map<String, Object> first = new LinkedHashMap<>();
         first.put("id", 50L);
+        first.put("classId", 100L);
         first.put("className", "Branch Class");
         Map<String, Object> blankNext = new LinkedHashMap<>();
         blankNext.put("id", 50L);
+        blankNext.put("classId", 100L);
         blankNext.put("className", "");
         Map<String, Object> duplicateNext = new LinkedHashMap<>();
         duplicateNext.put("id", 50L);
+        duplicateNext.put("classId", 100L);
         duplicateNext.put("className", "Branch Class");
         Map<String, Object> newNext = new LinkedHashMap<>();
         newNext.put("id", 50L);
+        newNext.put("classId", 101L);
         newNext.put("className", "Other Class");
 
         @SuppressWarnings("unchecked")
@@ -250,8 +264,8 @@ class ControllerBranchTargetCoverageTest {
                 new Class<?>[]{List.class},
                 List.of(first, blankNext, duplicateNext, newNext)
         );
-        assertThat(merged).hasSize(1);
-        assertThat(String.valueOf(merged.get(0).get("className"))).contains("Branch Class", "Other Class");
+        assertThat(merged).hasSize(2);
+        assertThat(merged).extracting(row -> row.get("className")).containsExactly("Branch Class", "Other Class");
 
         assertThat((Boolean) invokePrivate(
                 controller, "matchesFilters", new Class<?>[]{Map.class, String.class, String.class},
@@ -271,7 +285,9 @@ class ControllerBranchTargetCoverageTest {
         PasswordEncoder passwordEncoder = mock(PasswordEncoder.class);
         VerificationCodeService verification = mock(VerificationCodeService.class);
         AuthController controller = new AuthController(
-                userRepository, studentProfileRepository, teacherProfileRepository, passwordEncoder, verification
+                userRepository, studentProfileRepository, teacherProfileRepository,
+                mock(com.smartcourse.backend.service.FoundationDataService.class), passwordEncoder, verification,
+                new com.smartcourse.backend.service.SessionTokens()
         );
 
         assertThatThrownBy(() -> controller.login(new LoginRequest(null, "pw"))).isInstanceOf(BusinessException.class);
@@ -332,10 +348,13 @@ class ControllerBranchTargetCoverageTest {
         when(userRepository.findByUsernameAndDeletedFalse("teacher@example.com")).thenReturn(Optional.empty());
         when(teacherProfileRepository.findByUserIdAndDeletedFalse(77L)).thenReturn(Optional.empty());
         when(passwordEncoder.encode("pw")).thenReturn("hash");
+        assertThatThrownBy(() -> controller.register(new RegisterRequest(
+                "TEACHER", "NEU", null, " ", "teacher@example.com", "482910", "pw", "pw", null
+        ))).isInstanceOf(BusinessException.class);
         Map<String, Object> registered = controller.register(new RegisterRequest(
-                "TEACHER", "NEU", null, " ", "teacher@example.com", "123456", "pw", "pw", null
+                "TEACHER", "NEU", null, "T077", "teacher@example.com", "482910", "pw", "pw", null
         )).getData();
-        assertThat(registered).containsEntry("token", "user-77");
+        assertThat(registered.get("token").toString()).matches("[a-zA-Z0-9_-]{43}");
     }
 
     @Test
@@ -381,6 +400,7 @@ class ControllerBranchTargetCoverageTest {
         QaQuestion question = new QaQuestion();
         question.setId(501L);
         question.setStudentId(60L);
+        question.setClassId(20L);
         QaMessage longReply = new QaMessage();
         longReply.setContent("This teacher reply is intentionally longer than thirty characters.");
         longReply.setCreatedAt(LocalDateTime.now());
@@ -414,6 +434,10 @@ class ControllerBranchTargetCoverageTest {
                 .isInstanceOf(BusinessException.class);
         assertThat(controller.getWeeklyOverview("Bearer user-60").getData())
                 .containsKeys("continuousStudyDays", "weeklyStudyHours");
+        var book=mock(com.smartcourse.backend.service.GradebookService.class);
+        when(book.studentSummary(20L,60L)).thenReturn(new com.smartcourse.backend.service.GradebookService.Summary(
+                null,null,BigDecimal.ZERO,0));
+        org.springframework.test.util.ReflectionTestUtils.setField(controller,"gradebook",book);
         assertThat(controller.getReport("Bearer user-60").getData())
                 .containsEntry("totalTasks", 2)
                 .containsEntry("completedTasks", 1);
@@ -459,6 +483,9 @@ class ControllerBranchTargetCoverageTest {
         );
 
         Question active = question(1L, 10L, "SINGLE", "EASY");
+        active.setStatus("PUBLISHED");
+        active.setOptionsJson("[\"A\",\"B\"]");
+        active.setAnswerJson("\"A\"");
         Question deleted = question(2L, 10L, "MULTIPLE", "HARD");
         deleted.setDeleted(true);
         Question other = question(3L, 11L, "FILL", "MEDIUM");
@@ -473,9 +500,16 @@ class ControllerBranchTargetCoverageTest {
         when(questionRepository.findById(1L)).thenReturn(Optional.of(active));
         when(questionRepository.findById(404L)).thenReturn(Optional.empty());
 
-        Question created = questionController.createQuestion(new CreateQuestionRequest(
-                10L, null, "SINGLE", "Stem", null, "A", null, "EASY", BigDecimal.ONE,
+        ControllerSecurityFixtures.bindings(questionController, questionKnowledgeRepository);
+        when(questionKnowledgeRepository.findByQuestionIdIn(List.of(1L)))
+                .thenReturn(List.of(ControllerSecurityFixtures.link(1L, 11L)));
+        assertThatThrownBy(() -> questionController.createQuestion(new CreateQuestionRequest(
+                10L, null, "SINGLE", "Stem", List.of("是", "否"), "A", null, "EASY", BigDecimal.ONE,
                 null, null, null, 7L
+        ))).isInstanceOf(BusinessException.class).hasMessageContaining("请至少关联一个知识点");
+        Question created = questionController.createQuestion(new CreateQuestionRequest(
+                10L, null, "SINGLE", "Stem", List.of("是", "否"), "A", null, "EASY", BigDecimal.ONE,
+                null, null, List.of(11L), 7L
         )).getData();
         assertThat(created.getId()).isEqualTo(9L);
         assertThat(questionController.listQuestions(1, 10, null, " ", null).getData().getRecords())
@@ -534,6 +568,7 @@ class ControllerBranchTargetCoverageTest {
                 aiHomeworkGradingService
         );
 
+        ControllerSecurityFixtures.tasks(taskController, taskRepository, 7L, 60L);
         LearningTask plain = task(10L, 20L, "Plain Task", null);
         plain.setDescription(null);
         LearningTask deletedTask = task(11L, 20L, "Deleted Task", null);
@@ -559,6 +594,7 @@ class ControllerBranchTargetCoverageTest {
                 .containsExactly(described);
         assertThat(taskController.submitTask(10L, new SubmitTaskRequest(60L, "text", null, null)).getData().getStatus())
                 .isEqualTo("SUBMITTED");
+        described.setAllowLateSubmit(true);
         described.setDeadlineAt(LocalDateTime.now().minusDays(1));
         assertThat(taskController.submitTask(12L, new SubmitTaskRequest(60L, "late", null, null)).getData().getStatus())
                 .isEqualTo("LATE");
@@ -616,7 +652,7 @@ class ControllerBranchTargetCoverageTest {
         register.password = "pw";
         register.realName = "KB Student";
         Map<String, Object> registered = controller.register(register).getData();
-        assertThat(registered).containsEntry("token", "kb-user-90");
+        assertThat(registered.get("token").toString()).hasSize(43);
 
         KbUser kbUser = kbUser(90L, "kb-student", "STUDENT");
         kbUser.setPasswordHash("hash");
@@ -624,7 +660,7 @@ class ControllerBranchTargetCoverageTest {
         kbUser.setAvatarUrl(null);
         when(userRepository.findByUsernameAndDeletedFalse("kb-student")).thenReturn(Optional.of(kbUser));
         when(passwordEncoder.matches("pw", "hash")).thenReturn(true);
-        assertThat(controller.login(login("kb-student", "pw")).getData()).containsEntry("token", "kb-user-90");
+        assertThat(controller.login(login("kb-student", "pw")).getData()).containsKey("token").doesNotContainEntry("token",registered.get("token"));
 
         assertThatThrownBy(() -> controller.login(login(null, "pw"))).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> controller.login(login("kb-student", null))).isInstanceOf(BusinessException.class);
@@ -635,7 +671,7 @@ class ControllerBranchTargetCoverageTest {
         KbUserController.UpdateProfileRequest update = new KbUserController.UpdateProfileRequest();
         update.realName = " ";
         update.email = null;
-        Map<String, Object> updated = controller.updateProfile("Bearer kb-user-90", update).getData();
+        Map<String, Object> updated = controller.updateProfile("Bearer "+registered.get("token"), update).getData();
         assertThat(updated).containsEntry("email", "").containsEntry("avatarUrl", "");
         @SuppressWarnings("unchecked")
         Map<String, Object> kbProfileData = (Map<String, Object>) updated.get("profile");
@@ -659,11 +695,8 @@ class ControllerBranchTargetCoverageTest {
         GradeItemRepository gradeRepository = mock(GradeItemRepository.class);
         KnowledgeNodeRepository knowledgeNodeRepository = mock(KnowledgeNodeRepository.class);
         AiLearningRecommendationService recommendationService = mock(AiLearningRecommendationService.class);
-        TeacherGradeController controller = new TeacherGradeController(
-                classRepository, classStudentRepository, userRepository, profileRepository,
-                taskRepository, submissionRepository, examAttemptRepository, gradeRepository,
-                knowledgeNodeRepository, recommendationService
-        );
+        TeacherGradeController controller = TeacherGradeControllerTest.adapter(classRepository,
+                classStudentRepository,userRepository,taskRepository,gradeRepository,recommendationService);
 
         TeachingClass imported = teachingClass(1L, 7L, "Imported", "IMPORTED");
         TeachingClass empty = teachingClass(2L, 7L, "Empty", "COURSE");
@@ -676,6 +709,16 @@ class ControllerBranchTargetCoverageTest {
         when(classStudentRepository.findByClassIdAndDeletedFalse(3L)).thenReturn(List.of(relation(3L, 30L), relation(3L, 31L)));
         when(classStudentRepository.findByClassIdAndDeletedFalse(4L)).thenReturn(List.of(relation(4L, 31L)));
         LearningTask task = task(100L, 3L, "Grade Task", null);
+        task.setStatus("GRADED");
+        task.setTotalScore(BigDecimal.valueOf(100));
+        task.setScoreComponent("作业");
+        GradeItem released=new GradeItem();
+        released.setClassId(3L);
+        released.setTaskId(100L);
+        released.setStudentId(31L);
+        released.setScore(BigDecimal.valueOf(55));
+        released.setTotalScore(BigDecimal.valueOf(100));
+        when(gradeRepository.findByClassId(3L)).thenReturn(List.of(released));
         when(taskRepository.findByClassIdAndDeletedFalse(3L)).thenReturn(List.of(task));
         when(taskRepository.findByClassIdAndDeletedFalse(4L)).thenReturn(List.of());
         TaskSubmission noScore = submission(100L, 30L, "SUBMITTED", null);
@@ -692,6 +735,8 @@ class ControllerBranchTargetCoverageTest {
         when(userRepository.findByIdAndDeletedFalse(31L)).thenReturn(Optional.of(student));
         when(profileRepository.findByUserIdAndDeletedFalse(31L)).thenReturn(Optional.empty());
         when(submissionRepository.findByTaskIdAndStudentId(100L, 31L)).thenReturn(Optional.of(riskScore));
+        when(classStudentRepository.findByClassIdAndDeletedFalse(3L)).thenReturn(List.of(relation(3L,31L)));
+        when(userRepository.findAllById(org.mockito.ArgumentMatchers.any())).thenReturn(List.of(student));
         List<Map<String, Object>> studentStats = controller.getStudentStats("Bearer user-7", 3L).getData();
         assertThat(studentStats).hasSize(1);
         assertThat(studentStats.get(0)).containsEntry("risk", "risk").containsEntry("studentNo", "s031");

@@ -1,6 +1,8 @@
 package com.smartcourse.backend.kingbase.controller;
 
 import com.smartcourse.backend.common.ApiResponse;
+import com.smartcourse.backend.service.ClassAccess;
+import com.smartcourse.backend.service.GradePublicationService;
 import com.smartcourse.backend.common.BusinessException;
 import com.smartcourse.backend.dto.ApiRequests.CreateTaskRequest;
 import com.smartcourse.backend.dto.ApiRequests.SubmitTaskRequest;
@@ -25,15 +27,18 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @Tag(name = "金仓-学习任务管理")
+@org.springframework.context.annotation.Profile("kingbase & !test")
 @RestController
 @RequestMapping("/api/kb")
 public class KbTaskController {
 
+    private final ClassAccess access;
     private final KbLearningTaskRepository taskRepository;
     private final KbTaskSubmissionRepository submissionRepository;
 
     public KbTaskController(KbLearningTaskRepository taskRepository,
-                            KbTaskSubmissionRepository submissionRepository) {
+                            KbTaskSubmissionRepository submissionRepository, ClassAccess access) {
+        this.access = access;
         this.taskRepository = taskRepository;
         this.submissionRepository = submissionRepository;
     }
@@ -43,7 +48,8 @@ public class KbTaskController {
     public ApiResponse<KbLearningTask> createTask(@RequestBody CreateTaskRequest request) {
         KbLearningTask task = new KbLearningTask();
         task.setClassId(request.classId());
-        task.setCreatorId(request.creatorId());
+        access.manage(request.classId());
+        task.setCreatorId(access.teacherId());
         task.setTaskTitle(request.taskTitle());
         task.setTaskType(request.taskType());
         task.setDescription(request.description());
@@ -54,6 +60,15 @@ public class KbTaskController {
         task.setAllowLateSubmit(Boolean.TRUE.equals(request.allowLateSubmit()));
         task.setStatus(request.status());
         return ApiResponse.success(taskRepository.save(task));
+    }
+
+    private KbLearningTask authorized(Long taskId, boolean manage) {
+        var task = taskRepository.findById(taskId).filter(t -> !Boolean.TRUE.equals(t.getDeleted()))
+                .orElseThrow(ClassAccess::denied);
+        var group = manage ? access.manage(task.getClassId()) : access.read(task.getClassId());
+        if (!group.getTeacherId().equals(task.getCreatorId()) ||
+                (!access.isTeacher() && "DRAFT".equals(task.getStatus()))) throw ClassAccess.denied();
+        return task;
     }
 
     @Operation(summary = "查询任务列表")
@@ -80,14 +95,17 @@ public class KbTaskController {
                     .filter(t -> status.equals(t.getStatus()))
                     .toList();
         }
-        return ApiResponse.success(tasks);
+        var allowed = access.classIds();
+        return ApiResponse.success(tasks.stream().filter(t -> allowed.contains(t.getClassId()))
+                .filter(t -> access.isTeacher() ? access.teacherId().equals(t.getCreatorId())
+                        : !"DRAFT".equals(t.getStatus()) && access.read(t.getClassId()).getTeacherId().equals(t.getCreatorId()))
+                .toList());
     }
 
     @Operation(summary = "获取任务详情")
     @GetMapping("/tasks/{taskId}")
     public ApiResponse<KbLearningTask> getTask(@PathVariable Long taskId) {
-        KbLearningTask task = taskRepository.findById(taskId)
-                .orElseThrow(() -> new BusinessException(4001, "任务不存在"));
+        KbLearningTask task = authorized(taskId, false);
         return ApiResponse.success(task);
     }
 
@@ -95,8 +113,7 @@ public class KbTaskController {
     @PutMapping("/tasks/{taskId}")
     public ApiResponse<KbLearningTask> updateTask(@PathVariable Long taskId,
                                                    @RequestBody UpdateTaskRequest request) {
-        KbLearningTask task = taskRepository.findById(taskId)
-                .orElseThrow(() -> new BusinessException(4001, "任务不存在"));
+        KbLearningTask task = authorized(taskId, true);
         if (request.taskTitle() != null) task.setTaskTitle(request.taskTitle());
         if (request.taskType() != null) task.setTaskType(request.taskType());
         if (request.description() != null) task.setDescription(request.description());
@@ -112,8 +129,7 @@ public class KbTaskController {
     @Operation(summary = "删除任务（软删除）")
     @DeleteMapping("/tasks/{taskId}")
     public ApiResponse<Void> deleteTask(@PathVariable Long taskId) {
-        KbLearningTask task = taskRepository.findById(taskId)
-                .orElseThrow(() -> new BusinessException(4001, "任务不存在"));
+        KbLearningTask task = authorized(taskId, true);
         task.setDeleted(true);
         taskRepository.save(task);
         return ApiResponse.success();
@@ -123,11 +139,17 @@ public class KbTaskController {
     @PostMapping("/tasks/{taskId}/submissions")
     public ApiResponse<KbTaskSubmission> submitTask(@PathVariable Long taskId,
                                                      @RequestBody SubmitTaskRequest request) {
-        KbLearningTask task = taskRepository.findById(taskId)
-                .orElseThrow(() -> new BusinessException(4001, "任务不存在"));
+        KbLearningTask task = authorized(taskId, false);
+        var now = LocalDateTime.now();
+        if (!"PUBLISHED".equals(task.getStatus()) || task.getStartAt()!=null && now.isBefore(task.getStartAt())
+                || task.getDeadlineAt()!=null && now.isAfter(task.getDeadlineAt()) && !Boolean.TRUE.equals(task.getAllowLateSubmit()))
+            throw new BusinessException(409, "当前任务不允许提交");
         KbTaskSubmission submission = new KbTaskSubmission();
         submission.setTaskId(taskId);
-        submission.setStudentId(request.studentId());
+        submission.setStudentId(access.self(request.studentId()));
+        if (request.submitFileUrl()!=null && !request.submitFileUrl().isBlank() &&
+                !request.submitFileUrl().matches("/uploads/users/"+submission.getStudentId()+"/[0-9]{4}/[0-9]{2}/[a-f0-9]{32}([.][a-zA-Z0-9]+)?"))
+            throw new BusinessException(400, "请重新上传本人附件");
         submission.setSubmitText(request.submitText());
         submission.setSubmitFileUrl(request.submitFileUrl());
         submission.setSubmitFileName(request.submitFileName());
@@ -140,6 +162,7 @@ public class KbTaskController {
     @Operation(summary = "查询任务的提交列表")
     @GetMapping("/tasks/{taskId}/submissions")
     public ApiResponse<List<KbTaskSubmission>> listSubmissions(@PathVariable Long taskId) {
+        authorized(taskId, true);
         return ApiResponse.success(submissionRepository.findByTaskIdAndDeletedFalse(taskId));
     }
 
@@ -149,9 +172,14 @@ public class KbTaskController {
                                                           @RequestBody GradeSubmissionRequest request) {
         KbTaskSubmission submission = submissionRepository.findById(submissionId)
                 .orElseThrow(() -> new BusinessException(4003, "提交记录不存在"));
+        if (Boolean.TRUE.equals(submission.getDeleted())) throw ClassAccess.denied();
+        var task = authorized(submission.getTaskId(), true);
+        access.studentIn(task.getClassId(), submission.getStudentId());
+        if ("GRADED".equals(task.getStatus())) throw new BusinessException(409,"成绩已发布");
+        GradePublicationService.validateMark(request.score(),task.getTotalScore());
         submission.setScore(request.score());
         submission.setTeacherComment(request.teacherComment());
-        submission.setGradedBy(request.gradedBy());
+        submission.setGradedBy(access.teacherId());
         submission.setGradedAt(LocalDateTime.now());
         submission.setStatus("GRADED");
         return ApiResponse.success(submissionRepository.save(submission));

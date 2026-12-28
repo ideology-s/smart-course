@@ -20,17 +20,17 @@ import org.springframework.test.util.ReflectionTestUtils;
 class AiHomeworkGradingServiceTest {
 
     @Test
-    void generateSuggestionUsesWorkflowAndClampsScoreToTaskTotalScore() {
+    void generateSuggestionUsesWorkflowAndRejectsScoreAboveTaskTotalScore() {
         DifyGatewayService difyGatewayService = mock(DifyGatewayService.class);
         TaskSubmissionRepository taskSubmissionRepository = mock(TaskSubmissionRepository.class);
         LearningTaskRepository learningTaskRepository = mock(LearningTaskRepository.class);
         AiHomeworkGradingService service = new AiHomeworkGradingService(
-                difyGatewayService,
+                TestAiRouter.router(difyGatewayService), TestAiRouter.history(),
                 taskSubmissionRepository,
                 learningTaskRepository
         );
-        ReflectionTestUtils.setField(service, "difyBaseUrl", "http://localhost/v1");
-        ReflectionTestUtils.setField(service, "difyHomeworkGradingWorkflowKey", "app-homework-key");
+        TestAiRouter.set(service, "dify.base-url", "http://localhost/v1");
+        TestAiRouter.set(service, "dify.homework-grading-workflow-key", "app-homework-key");
 
         LearningTask task = new LearningTask();
         task.setId(12L);
@@ -44,7 +44,7 @@ class AiHomeworkGradingServiceTest {
         submission.setTaskId(12L);
         submission.setStudentId(8L);
         submission.setSubmitText("线性表支持顺序存储，数组可以通过下标随机访问。");
-        submission.setSubmitFileName("线性表总结.docx");
+
 
         when(taskSubmissionRepository.findById(33L)).thenReturn(Optional.of(submission));
         when(learningTaskRepository.findById(12L)).thenReturn(Optional.of(task));
@@ -53,13 +53,17 @@ class AiHomeworkGradingServiceTest {
                 eq("app-homework-key"),
                 org.mockito.ArgumentMatchers.argThat(inputs ->
                         String.valueOf(inputs.get("system_prompt")).contains("作业批改助手")
-                                && String.valueOf(inputs.get("homework_context")).contains("\"submissionId\":33")
+                                && String.valueOf(inputs.get("homework_context")).contains("数据结构作业上传")
                                 && String.valueOf(inputs.get("homework_context")).contains("线性表支持顺序存储")
                 )
         )).thenReturn("""
                 {"score":120,"comment":"完成较好","analysis":"覆盖关键概念","improvements":["补充应用场景"]}
+                ""","""
+                {"score":100,"comment":"完成较好","analysis":"覆盖关键概念","improvements":["补充应用场景"]}
                 """);
 
+        org.assertj.core.api.Assertions.assertThatThrownBy(()->service.generateSuggestion(33L))
+                .isInstanceOf(com.smartcourse.backend.common.BusinessException.class);
         Map<String, Object> result = service.generateSuggestion(33L);
 
         assertThat((BigDecimal) result.get("score")).isEqualByComparingTo("100");
@@ -73,17 +77,17 @@ class AiHomeworkGradingServiceTest {
         TaskSubmissionRepository taskSubmissionRepository = mock(TaskSubmissionRepository.class);
         LearningTaskRepository learningTaskRepository = mock(LearningTaskRepository.class);
         AiHomeworkGradingService service = new AiHomeworkGradingService(
-                difyGatewayService,
+                TestAiRouter.router(difyGatewayService), TestAiRouter.history(),
                 taskSubmissionRepository,
                 learningTaskRepository
         );
-        ReflectionTestUtils.setField(service, "difyBaseUrl", "http://localhost/v1");
-        ReflectionTestUtils.setField(service, "difyHomeworkGradingWorkflowKey", "app-homework-key");
-        ReflectionTestUtils.setField(service, "publicBaseUrl", "http://host.docker.internal:8080");
+        TestAiRouter.set(service, "dify.base-url", "http://localhost/v1");
+        TestAiRouter.set(service, "dify.homework-grading-workflow-key", "app-homework-key");
+
         Path uploadDir = Files.createTempDirectory("smart-course-upload");
         Path imageDir = uploadDir.resolve("homework");
         Files.createDirectories(imageDir);
-        Files.write(imageDir.resolve("line-list.jpg"), new byte[]{1, 2, 3});
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(4,4,1),"jpg",imageDir.resolve("line-list.jpg").toFile());
         ReflectionTestUtils.setField(service, "uploadDir", uploadDir.toString());
 
         LearningTask task = new LearningTask();
@@ -118,7 +122,7 @@ class AiHomeworkGradingServiceTest {
                                 && String.valueOf(inputs.get("homework_file")).contains("upload_file_id=dify-file-123")
                 )
         )).thenReturn("""
-                {"score":80,"comment":"图片内容基本符合要求","analysis":"视觉批改完成"}
+                {"score":80,"comment":"图片内容基本符合要求","analysis":"视觉批改完成","improvements":[]}
                 """);
 
         Map<String, Object> result = service.generateSuggestion(34L);
@@ -133,16 +137,18 @@ class AiHomeworkGradingServiceTest {
         TaskSubmissionRepository taskSubmissionRepository = mock(TaskSubmissionRepository.class);
         LearningTaskRepository learningTaskRepository = mock(LearningTaskRepository.class);
         AiHomeworkGradingService service = new AiHomeworkGradingService(
-                difyGatewayService,
+                TestAiRouter.router(difyGatewayService), TestAiRouter.history(),
                 taskSubmissionRepository,
                 learningTaskRepository
         );
-        ReflectionTestUtils.setField(service, "difyBaseUrl", "http://localhost/v1");
-        ReflectionTestUtils.setField(service, "difyHomeworkGradingWorkflowKey", "app-homework-key");
+        TestAiRouter.set(service, "dify.base-url", "http://localhost/v1");
+        TestAiRouter.set(service, "dify.homework-grading-workflow-key", "app-homework-key");
         Path uploadDir = Files.createTempDirectory("smart-course-doc-upload");
         Path docDir = uploadDir.resolve("2026").resolve("07");
         Files.createDirectories(docDir);
-        Files.write(docDir.resolve("report.docx"), new byte[]{1, 2, 3});
+        try(var doc=new org.apache.poi.xwpf.usermodel.XWPFDocument();var out=Files.newOutputStream(docDir.resolve("report.docx"))){
+            doc.createParagraph().createRun().setText("报告正文");doc.write(out);
+        }
         ReflectionTestUtils.setField(service, "uploadDir", uploadDir.toString());
 
         LearningTask task = new LearningTask();
@@ -178,7 +184,7 @@ class AiHomeworkGradingServiceTest {
                                 && !inputs.containsKey("homework_file")
                 )
         )).thenReturn("""
-                {"score":88,"comment":"Word 报告内容较完整","analysis":"文档批改完成"}
+                {"score":88,"comment":"Word 报告内容较完整","analysis":"文档批改完成","improvements":[]}
                 """);
 
         Map<String, Object> result = service.generateSuggestion(35L);

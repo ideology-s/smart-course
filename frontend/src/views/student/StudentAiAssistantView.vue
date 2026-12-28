@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref } from 'vue'
+import { studentScope } from '../../stores/studentClass'
+import { nextTick, onMounted, onBeforeUnmount, ref, reactive, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { MagicStick, ChatDotRound, Promotion, Star, Document, Reading } from '@element-plus/icons-vue'
-import { aiChat, aiChatStream } from '../../api/ai'
+import { aiChatStream } from '../../api/ai'
 import { getMyCourses, getStudentReport, type StudentReport } from '../../api/student'
-import { ElMessage } from 'element-plus'
 
 interface ChatMessage {
   id: number
@@ -63,9 +63,9 @@ async function fetchContextData() {
   try {
     const [courseRes, reportRes] = await Promise.all([
       getMyCourses(),
-      getStudentReport()
+      getStudentReport(studentScope.classId)
     ])
-    courses.value = courseRes.data || []
+    courses.value = (courseRes.data || []).filter(item => item.id === studentScope.classId)
     reportData.value = reportRes.data
   } catch {
     // 静默失败，不影响正常使用
@@ -78,7 +78,7 @@ function buildContext(contextKey?: string): string | undefined {
 
   if (contextKey === 'courses' && courses.value.length > 0) {
     const courseList = courses.value.map(c =>
-      `- ${c.courseName || c.className}（教师：${c.teacherName || '未知'}，任务：${c.completedTasks}/${c.taskCount}）`
+      `- ${c.courseName || c.className}（任务：${c.completedTasks}/${c.taskCount}）`
     ).join('\n')
     return `学生加入的课程：\n${courseList}`
   }
@@ -129,10 +129,16 @@ async function streamTextToMessage(message: ChatMessage, content: string) {
   message.content = content
 }
 
+const activeRequest = shallowRef<AbortController>()
+onBeforeUnmount(() => activeRequest.value?.abort())
+
 async function handleSend(message?: string, context?: string) {
   const text = message || chatInput.value.trim()
   if (!text || isTyping.value) return
 
+  const recent = chatMessages.value.slice(-4).filter(m => !m.typing)
+    .map(m => (m.role === 'user' ? '学生' : '助教') + ' ' + m.content.slice(-360)).join('\n')
+  const questionContext = [recent, context].filter(Boolean).join('\n')
   const userMsg: ChatMessage = {
     id: Date.now(),
     role: 'user',
@@ -145,30 +151,32 @@ async function handleSend(message?: string, context?: string) {
 
   isTyping.value = true
 
-  const typingMsg: ChatMessage = {
+  const typingMsg = reactive<ChatMessage>({
     id: Date.now() + 1,
     role: 'assistant',
     content: '',
     time: formatTime(new Date()),
     typing: true,
-  }
+  })
   chatMessages.value.push(typingMsg)
   scrollToBottom()
 
+  const controller = new AbortController()
+  activeRequest.value = controller
+  const timer = window.setTimeout(() => controller.abort('timeout'), 195000)
   try {
-    await aiChatStream(text, (chunk) => {
+    await aiChatStream(text, chunk => {
       typingMsg.content += chunk
       scrollToBottom()
-    }, context)
-  } catch {
-    try {
-      const res = await aiChat(text, context)
-      await streamTextToMessage(typingMsg, res.data.reply)
-    } catch {
-      typingMsg.content = '抱歉，AI 服务暂时不可用，请稍后再试。'
-      ElMessage.error('AI 服务请求失败')
-    }
+    }, questionContext, controller.signal)
+  } catch (error) {
+    const reason = controller.signal.aborted
+      ? controller.signal.reason === 'timeout' ? '请求超时，请稍后再试。' : '已停止生成。'
+      : error instanceof Error && !(error instanceof TypeError) ? error.message : '暂时无法回答，请稍后再试。'
+    typingMsg.content += (typingMsg.content ? '\n' : '') + reason
   } finally {
+    window.clearTimeout(timer)
+    activeRequest.value = undefined
     typingMsg.typing = false
     isTyping.value = false
     scrollToBottom()
@@ -177,6 +185,11 @@ async function handleSend(message?: string, context?: string) {
 
 async function sendInitialQuestionFromRoute() {
   const question = typeof route.query.question === 'string' ? route.query.question.trim() : ''
+  const { studentQuestionDraft, ...navigationState } = window.history.state ?? {}
+  if (typeof studentQuestionDraft === 'string') {
+    window.history.replaceState(navigationState, '')
+    if (!question) chatInput.value = studentQuestionDraft
+  }
   if (!question) return
 
   const homeReply = sessionStorage.getItem(aiHomeReplyKey) || ''
@@ -205,7 +218,7 @@ async function sendInitialQuestionFromRoute() {
     assistantMsg.typing = false
     isTyping.value = false
   } else {
-    await handleSend(question)
+    chatInput.value = question
   }
 
   await router.replace({ path: route.path })
@@ -217,7 +230,7 @@ function handleQuickQuestion(question: string, contextKey?: string) {
 }
 
 function handleKeydown(e: KeyboardEvent) {
-  if (e.key === 'Enter' && !e.shiftKey) {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault()
     handleSend()
   }
@@ -323,7 +336,7 @@ onMounted(() => {
                 <el-icon><MagicStick /></el-icon>
               </div>
               <div class="msg-bubble" :class="msg.role">
-                <div v-if="msg.content" class="msg-content" v-html="formatMessage(msg.content)"></div>
+                <div v-if="msg.content" class="msg-content" style="white-space: pre-wrap; overflow-wrap: anywhere">{{ msg.content }}</div>
                 <span v-if="msg.typing && msg.content" class="stream-cursor" aria-hidden="true"></span>
                 <div v-else-if="msg.typing" class="typing-indicator" aria-label="AI 正在思考">
                   <span></span><span></span><span></span>
@@ -338,45 +351,37 @@ onMounted(() => {
           <div class="input-wrapper">
             <el-input
               v-model="chatInput"
+              title="Enter 发送，Shift + Enter 换行"
               type="textarea"
               :rows="1"
-              autosize
+              :autosize="{ minRows: 1, maxRows: 6 }"
+              aria-label="向 AI 助理提问"
               placeholder="输入课程问题、作业要求或复习目标..."
               @keydown="handleKeydown"
             />
-            <el-button
-              type="primary"
+            <el-button v-if="activeRequest" class="stop-request" plain @click="activeRequest.abort()">停止生成</el-button>
+            <el-button v-else
+              type="primary" aria-label="发送问题"
               :icon="Promotion"
               :loading="isTyping"
               :disabled="!chatInput.trim() || isTyping"
               @click="handleSend()"
             />
           </div>
-          <p class="input-hint">Enter 发送，Shift + Enter 换行</p>
         </div>
       </div>
     </div>
   </div>
 </template>
 
-<script lang="ts">
-function formatMessage(content: string): string {
-  return content
-    .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/```(\w*)\n([\s\S]*?)```/g, '<pre><code>$2</code></pre>')
-    .replace(/\n/g, '<br>')
-    .replace(/(\d+)\.\s/g, '<br>$1. ')
-}
-</script>
+
 
 <style scoped>
 .ai-assistant-page {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 56px);
-  min-height: 640px;
-  background: #f7f8fb;
+  flex: 1;
+  min-height: 0;
   color: #1d2129;
 }
 
@@ -385,7 +390,6 @@ function formatMessage(content: string): string {
   min-height: 0;
   display: flex;
   gap: 18px;
-  padding: 18px 24px 20px;
   overflow: hidden;
 }
 
@@ -827,13 +831,6 @@ function formatMessage(content: string): string {
   color: #8b5cf6;
 }
 
-.input-hint {
-  max-width: 880px;
-  margin: 7px auto 0;
-  font-size: 12px;
-  color: #9ca3af;
-  text-align: right;
-}
 
 @media (prefers-reduced-motion: reduce) {
   .quick-card,
@@ -904,8 +901,12 @@ function formatMessage(content: string): string {
     padding: 12px;
   }
 
-  .input-hint {
-    text-align: left;
-  }
+}
+.input-area :deep(.stop-request), .stop-request {
+  width: auto !important;
+  color: #6d28d9 !important;
+  background: #f5f3ff !important;
+  border-color: #c4b5fd !important;
+  padding-inline: 14px !important;
 }
 </style>

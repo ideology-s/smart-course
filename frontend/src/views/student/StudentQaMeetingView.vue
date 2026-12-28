@@ -528,8 +528,8 @@ onBeforeUnmount(() => {
 }
 
 .control-btn.active {
-  background: #e0f2fe;
-  color: #0369a1;
+  background: #e0eaff;
+  color: #2955d9;
 }
 
 .control-btn.inactive {
@@ -571,12 +571,12 @@ onBeforeUnmount(() => {
 .side-card h2 svg {
   width: 18px;
   height: 18px;
-  color: #0369a1;
+  color: #2955d9;
 }
 
 .question-summary {
   border-radius: 8px;
-  background: #f0f9f8;
+  background: #f0f4ff;
   padding: 12px;
 }
 
@@ -650,7 +650,7 @@ onBeforeUnmount(() => {
 }
 
 .student .message-bubble {
-  background: #0369a1;
+  background: #2955d9;
   color: #fff;
   border-bottom-right-radius: 4px;
 }
@@ -705,12 +705,12 @@ onBeforeUnmount(() => {
 }
 
 .chat-input-area input:focus {
-  border-color: #0369a1;
+  border-color: #2955d9;
 }
 
 .chat-input-area button {
   padding: 10px 20px;
-  background: #0369a1;
+  background: #2955d9;
   color: #fff;
   border: none;
   border-radius: 8px;
@@ -720,7 +720,7 @@ onBeforeUnmount(() => {
 }
 
 .chat-input-area button:hover {
-  background: #0284c7;
+  background: #3b6cff;
 }
 
 .chat-input-area button:disabled {

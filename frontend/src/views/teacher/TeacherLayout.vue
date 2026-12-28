@@ -1,18 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted, provide, ref, watch } from 'vue'
+import { teaching, semesters, semesterClasses, refreshTeaching, selectScope } from '../../stores/teaching'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '../../stores/user'
 import { getConversations } from '../../api/messages'
 
 const menuItems = [
   { label: '工作台', icon: 'desktop', path: '/teacher/workbench' },
-  { label: '课程管理', icon: 'book', path: '/teacher/courses' },
+  { label: '课程建设', icon: 'book', path: '/teacher/courses' },
   { label: '班级管理', icon: 'building', path: '/teacher/classes' },
   { label: '学生管理', icon: 'users', path: '/teacher/students' },
   { label: '教学资源', icon: 'folder', path: '/teacher/resources' },
   { label: '任务中心', icon: 'clipboard', path: '/teacher/tasks' },
   { label: '题库组卷', icon: 'exam', path: '/teacher/exams' },
   { label: '知识图谱', icon: 'nodes', path: '/teacher/knowledge-graph' },
+  { label: '视频学习', icon: 'chart', path: '/teacher/video-study' },
   { label: '成绩分析', icon: 'chart', path: '/teacher/grades' },
   { label: '互动答疑', icon: 'qa', path: '/teacher/qa' },
   { label: '个人中心', icon: 'profile', path: '/teacher/profile' },
@@ -30,8 +32,6 @@ const resolveAssetUrl = (url: string) => {
   return apiBase ? `${apiBase.replace(/\/$/, '')}${url.startsWith('/') ? url : `/${url}`}` : url
 }
 const avatarUrl = computed(() => resolveAssetUrl(userStore.state.user?.avatarUrl || ''))
-const fallbackAvatarUrl = computed(() => `https://api.dicebear.com/7.x/notionists/svg?seed=${userStore.state.user?.username || 'default'}`)
-const headerAvatarUrl = computed(() => avatarUrl.value || fallbackAvatarUrl.value)
 const unreadMessageCount = ref(0)
 
 const loadMessageBadge = async () => {
@@ -43,20 +43,47 @@ const loadMessageBadge = async () => {
   }
 }
 
+const ready = ref(false)
+const failed = ref(false)
+const coursePage = computed(() => route.path.startsWith('/teacher/courses') || route.path === '/teacher/knowledge-graph')
+async function setupScope() {
+  failed.value = false
+  try {
+    const user = await userStore.fetchUser()
+    if (!user) { await router.replace('/login'); return }
+    await refreshTeaching(user.id)
+    applyGradeScope()
+    ready.value = true
+  } catch { failed.value = true }
+}
+function applyGradeScope() {
+  const id = Number(route.query.classId)
+  if (!['/teacher/grades','/teacher/video-study'].includes(route.path) || !id || !userStore.state.user) return
+  const target = teaching.classes.find(c=>c.id===id)
+  if (target) selectScope(userStore.state.user.id, target.semester, target.id)
+}
+async function switchScope(semester: string, id: number | null) {
+  const user = userStore.state.user
+  if (!user) return
+  if (route.path === '/teacher/grades') await router.replace({path:route.path,query:{tab:route.query.tab}})
+  if (route.path.endsWith('/submissions')) void router.replace('/teacher/tasks')
+  selectScope(user.id, semester || '', id || null)
+}
 onMounted(() => {
-  void userStore.fetchUser()
+  void setupScope()
   void loadMessageBadge()
 })
 
 watch(() => route.path, () => {
+  applyGradeScope()
   isUserMenuOpen.value = false
   void loadMessageBadge()
 })
 const activeMenu = computed(() => {
-  return menuItems.find((item) => route.path === item.path || route.path.startsWith(`${item.path}/`))?.label ?? '工作台'
+  return menuItems.find((item) => route.path === item.path || route.path.startsWith(`${item.path}/`))?.label
 })
 const isUserMenuOpen = ref(false)
-const isSidebarCollapsed = ref(false)
+const isSidebarCollapsed = ref(window.matchMedia?.('(max-width: 960px)')?.matches ?? false)
 const toastMessage = ref('')
 let toastTimer: number | undefined
 
@@ -104,33 +131,32 @@ const toggleSidebar = () => {
     <aside class="teacher-sidebar" :class="{ collapsed: isSidebarCollapsed }">
       <div class="sidebar-header">
         <a class="brand" href="/teacher" aria-label="文枢">
-          <span class="brand-mark">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M7 7.5c1.4-2.1 3.8-1.7 5 .1 1.2-1.8 3.6-2.2 5-.1 1.6 2.3-.1 5.2-5 8.5-4.9-3.3-6.6-6.2-5-8.5Z" />
-            </svg>
-          </span>
+          <img :src="'/favicon.svg'" width="28" height="28" alt="" />
           <span class="brand-text">文枢</span>
         </a>
         
-        <button class="collapse-toggle" type="button" @click="toggleSidebar">
+        <button class="collapse-toggle" type="button" :aria-label="isSidebarCollapsed ? '展开导航' : '收起导航'"
+          :aria-expanded="!isSidebarCollapsed" @click="toggleSidebar">
           <svg viewBox="0 0 24 24" :class="{ 'is-flipped': isSidebarCollapsed }">
             <path d="M4 6h16M4 12h10M4 18h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
           </svg>
         </button>
       </div>
 
-      <nav class="side-nav" aria-label="教师端导航">
+      <nav class="sidebar-nav" aria-label="教师端导航">
         <button
           v-for="item in menuItems"
           :key="item.label"
           type="button"
-          class="menu-item"
-          :class="{ active: activeMenu === item.label }"
+          class="nav-item"
+          :class="{ 'is-active': activeMenu === item.label }"
+          :aria-current="activeMenu === item.label ? 'page' : undefined"
+          :aria-label="item.label"
           :title="isSidebarCollapsed ? item.label : ''" 
           @click="selectMenu(item)"
         >
-          <span class="menu-item-content">
-            <span class="menu-icon" aria-hidden="true">
+          <span class="nav-item-content">
+            <span class="nav-icon" aria-hidden="true">
               <svg v-if="item.icon === 'desktop'" viewBox="0 0 24 24">
                 <rect x="4" y="5" width="16" height="11" rx="2" />
                 <path d="M9 20h6M12 16v4" />
@@ -186,7 +212,7 @@ const toggleSidebar = () => {
                 <path d="m7 15 3-3 3 2 5-7" />
               </svg>
             </span>
-            <span class="menu-label">{{ item.label }}</span>
+            <span class="nav-label">{{ item.label }}</span>
           </span>
         </button>
       </nav>
@@ -194,16 +220,29 @@ const toggleSidebar = () => {
 
     <section class="workspace-shell">
       <header class="teacher-topbar">
+        <div v-if="ready" class="scope-bar" :class="{ 'course-only': coursePage }">
+          <strong>{{ teaching.course?.courseName }}</strong>
+          <template v-if="!coursePage">
+            <el-select aria-label="当前学期" :model-value="teaching.semester" placeholder="全部学期" style="width:170px" @change="switchScope($event,null)">
+              <el-option label="全部学期" value="" />
+              <el-option v-for="s in semesters" :key="s" :label="s" :value="s"/>
+            </el-select>
+            <el-select aria-label="当前教学班" :model-value="teaching.classId ?? 0" style="width:260px" @change="switchScope(teaching.semester,$event)">
+              <el-option label="全部教学班" :value="0"/>
+              <el-option v-for="c in semesterClasses" :key="c.id" :label="teaching.semester ? c.className : c.className + ' · ' + c.semester" :value="c.id"/>
+            </el-select>
+          </template>
+        </div>
         <div class="topbar-actions">
           <button class="topbar-action message-action" type="button" @click="handleGoMessages">
             <span>消息</span>
             <span v-if="unreadMessageCount > 0" class="message-badge">{{ unreadMessageCount > 99 ? '99+' : unreadMessageCount }}</span>
           </button>
 
-          <div class="user-menu-wrapper">
-            <button class="user-entry" type="button" @click="toggleUserMenu">
-              <span class="avatar" aria-hidden="true"><img :src="headerAvatarUrl" alt="" /></span>
-              <span>Hi，{{ displayName }}</span>
+          <div class="user-menu-wrapper" @keydown.esc="isUserMenuOpen = false">
+            <button class="user-entry" type="button" :aria-expanded="isUserMenuOpen" @click="toggleUserMenu">
+              <span class="avatar" aria-hidden="true"><img v-if="avatarUrl" :src="avatarUrl" alt="" /><span v-else>{{ displayName.slice(0, 1) }}</span></span>
+              <span>{{ displayName }}</span>
               <svg class="chevron" :class="{ open: isUserMenuOpen }" viewBox="0 0 24 24" aria-hidden="true">
                 <path d="m7 10 5 5 5-5" />
               </svg>
@@ -230,13 +269,30 @@ const toggleSidebar = () => {
       </Transition>
 
       <div class="workspace-body" aria-label="主内容区">
-        <router-view />
+        <router-view v-if="ready" :key="coursePage ? route.path : route.path + teaching.semester + teaching.classId" />
+        <el-result v-else-if="failed" icon="warning" title="无法读取课程与教学班"><template #extra><el-button @click="setupScope">重试</el-button></template></el-result>
+        <el-skeleton v-else :rows="6" animated />
       </div>
     </section>
   </main>
 </template>
 
+<style scoped src="../navigation.css">@media (max-width: 960px) {
+  .teacher-topbar { padding: 0 14px; gap: 10px }
+  .scope-bar, .topbar-actions { gap: 8px }
+  .workspace-body > :deep(.sc-page) { padding: 16px }
+}
+@media (max-width: 720px) {
+  .teacher-topbar { flex-wrap: wrap-reverse; flex-basis: auto; height: auto; padding: 10px }
+  .scope-bar { flex: 1 1 100% }
+  .scope-bar .el-select { flex: 1; min-width: 0; max-width: none }
+}
+</style>
 <style scoped>
+.scope-bar { min-width:0;display:flex;align-items:center;gap:12px;margin-right:auto;color:#54666b;font-size:14px; }
+.scope-bar strong { color:#1f3339; font-size:16px;margin-right:12px }
+@media(max-width:1100px){.scope-bar:not(.course-only) strong{display:none}.scope-bar .el-select{max-width:180px}}
+
 .teacher-admin-layout {
   width: 100vw;
   height: 100vh;
@@ -265,184 +321,7 @@ const toggleSidebar = () => {
   width: 64px;
 }
 
-.sidebar-header {
-  height: 56px; /* 统一高度 56px */
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 16px 0 20px;
-  white-space: nowrap;
-  overflow: hidden;
-  border-bottom: 1px solid transparent; /* 预留边框位置避免跳动 */
-}
-
-.collapsed .sidebar-header {
-  justify-content: center;
-  padding: 0;
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  color: #2f3a43;
-  text-decoration: none;
-}
-
-.collapsed .brand {
-  display: none;
-}
-
-.brand-mark {
-  width: 24px;
-  height: 24px;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 6px;
-  background: #67c8b8;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.45);
-}
-
-.brand-mark svg {
-  width: 16px;
-  height: 16px;
-  fill: white;
-}
-
-.brand-text {
-  font-size: 16px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-}
-
-.collapse-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  border: none;
-  background: transparent;
-  color: #95a0aa;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.collapse-toggle:hover {
-  background: #f3f4f6;
-  color: #45b9aa;
-}
-
-.collapse-toggle svg {
-  width: 20px;
-  height: 20px;
-  transition: transform 0.3s ease;
-}
-
-.collapse-toggle svg.is-flipped {
-  transform: rotate(180deg);
-}
-
-/* --- 导航菜单样式 --- */
-.side-nav {
-  padding: 12px 0;
-  flex: 1;
-  overflow-y: auto;
-  overflow-x: hidden;
-}
-
-.side-nav::-webkit-scrollbar {
-  width: 4px;
-}
-.side-nav::-webkit-scrollbar-thumb {
-  background: #eef0f2;
-  border-radius: 4px;
-}
-
-.menu-item {
-  position: relative;
-  width: 100%;
-  height: 48px;
-  display: flex;
-  align-items: center;
-  padding: 0 20px;
-  border: 0;
-  background: transparent;
-  color: #5f6872;
-  cursor: pointer;
-  font: inherit;
-  font-size: 14px;
-  text-align: left;
-  white-space: nowrap;
-  transition: all 0.2s ease;
-}
-
-.menu-item-content {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  transition: transform 0.2s cubic-bezier(0.2, 0, 0, 1);
-}
-
-.collapsed .menu-item {
-  padding: 0;
-  justify-content: center;
-}
-
-/* 细腻的交互：hover 时整体内容向右微微偏移 */
-.menu-item:hover .menu-item-content {
-  transform: translateX(4px);
-}
-.collapsed .menu-item:hover .menu-item-content {
-  transform: none; /* 收起状态不偏移 */
-}
-
-.menu-item:hover {
-  color: #45b9aa;
-  background: #f8fbfb;
-}
-
-.menu-item.active {
-  background: #f0f9f8;
-  color: #3fb8aa;
-  font-weight: 600;
-}
-
-.menu-item.active .menu-item-content {
-  transform: translateX(4px);
-}
-.collapsed .menu-item.active .menu-item-content {
-  transform: none;
-}
-
-.menu-item.active::after {
-  content: "";
-  position: absolute;
-  right: 0;
-  top: 10px;
-  width: 4px;
-  height: 28px;
-  border-radius: 999px 0 0 999px;
-  background: #45b9aa;
-}
-
-.menu-icon {
-  color: #95a0aa;
-  display: flex;
-  align-items: center;
-  transition: color 0.2s ease;
-}
-
-.menu-item.active .menu-icon,
-.menu-item:hover .menu-icon {
-  color: #45b9aa;
-}
-
-.menu-icon svg {
+.nav-icon svg {
   width: 18px;
   height: 18px;
   fill: none;
@@ -452,11 +331,6 @@ const toggleSidebar = () => {
   stroke-linejoin: round;
 }
 
-.collapsed .menu-label {
-  display: none;
-}
-
-/* --- 右侧工作区及顶部导航栏 --- */
 .workspace-shell {
   position: relative;
   min-width: 0;
@@ -472,13 +346,10 @@ const toggleSidebar = () => {
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
   background: #f5f7f8;
 }
-.workspace-body::-webkit-scrollbar {
-  display: none;
-}
+.workspace-body > :deep(.sc-page) {padding: 24px 28px 28px;}
+
 
 .teacher-topbar {
   height: 56px; /* 提升高度，显得更加大气 */
@@ -498,7 +369,7 @@ const toggleSidebar = () => {
   align-items: center;
   gap: 28px; /* 增加按钮间距 */
   color: #5f6872;
-  font-size: 13px; /* 稍微调大字号 */
+  font-size: 14px;
 }
 
 .user-menu-wrapper {
@@ -522,7 +393,7 @@ const toggleSidebar = () => {
 
 .topbar-action:hover,
 .user-entry:hover {
-  color: #45b9aa;
+  color: #077466;
 }
 
 .topbar-action:active {
@@ -556,14 +427,15 @@ const toggleSidebar = () => {
 }
 
 .avatar {
-  width: 26px; /* 头像稍微放大一点 */
-  height: 26px;
+  width: 32px;
+  height: 32px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
   border-radius: 999px;
-  background: #e7f2fb;
+  background: #e1f3ef;
+  color: #096c61;
   border: 1px solid #eef0f2;
 }
 
@@ -606,7 +478,7 @@ const toggleSidebar = () => {
 
 .user-dropdown button:hover {
   background: #f0f9f8;
-  color: #45b9aa;
+  color: #077466;
 }
 
 /* 下拉菜单动画 */
@@ -631,7 +503,7 @@ const toggleSidebar = () => {
   align-items: center;
   gap: 8px;
   padding: 10px 20px;
-  background: #45b9aa;
+  background: #077466;
   border: none;
   border-radius: 8px;
   color: #ffffff;
@@ -654,6 +526,16 @@ const toggleSidebar = () => {
 .toast-fade-leave-to {
   opacity: 0;
   transform: translate(-50%, -16px);
+}
+@media (max-width: 960px) {
+  .teacher-topbar { padding: 0 14px; gap: 10px }
+  .scope-bar, .topbar-actions { gap: 8px }
+  .workspace-body > :deep(.sc-page) { padding: 16px }
+}
+@media (max-width: 720px) {
+  .teacher-topbar { flex-wrap: wrap-reverse; flex-basis: auto; height: auto; padding: 10px }
+  .scope-bar { flex: 1 1 100% }
+  .scope-bar .el-select { flex: 1; min-width: 0; max-width: none }
 }
 </style>
 

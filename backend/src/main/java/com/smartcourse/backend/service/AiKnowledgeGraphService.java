@@ -22,7 +22,11 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class AiKnowledgeGraphService {
+    @org.springframework.beans.factory.annotation.Autowired private PythonCourseService courses;
+    @org.springframework.beans.factory.annotation.Autowired private ClassAccess access;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.smartcourse.backend.repository.KnowledgeNodeRepository topics;
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String DEFAULT_ERROR_MESSAGE = "AI 生成结果解析失败，请重试";
     private static final int MAX_CONTEXT_ITEMS = 20;
@@ -48,8 +52,16 @@ public class AiKnowledgeGraphService {
     }
 
     public AiKnowledgeGraphDraft generateDraft(Long courseId) {
-        TeachingClass teachingClass = teachingClassRepository.findById(courseId)
-                .orElseThrow(() -> new BusinessException(404, "课程不存在"));
+        TeachingClass teachingClass;
+        if (courses != null) {
+            courses.requireEditor(access.teacherId());
+            if (!courses.courseId().equals(courseId)) throw new BusinessException(404, "课程不存在");
+            teachingClass = new TeachingClass();
+            teachingClass.setCourseInfoJson(courses.courseInfoJson(null));
+        } else {
+            teachingClass = teachingClassRepository.findById(courseId)
+                    .orElseThrow(() -> new BusinessException(404, "课程不存在"));
+        }
 
         String context = buildContext(teachingClass);
         String raw = aiChatService.generateKnowledgeGraphDraft(context);
@@ -60,12 +72,12 @@ public class AiKnowledgeGraphService {
         String courseName = resolveCourseName(teachingClass);
         String className = nullToEmpty(teachingClass.getClassName());
         String semester = nullToEmpty(teachingClass.getSemester());
-        Long classId = teachingClass.getId();
-        List<CourseVideo> videos = courseVideoRepository.findByClassIdAndDeletedFalseOrderBySortOrderAsc(classId);
-        List<CourseResource> resources = courseResourceRepository.findByClassIdAndDeletedFalse(classId).stream()
+        java.util.Set<Long> classIds = access == null ? java.util.Set.of(teachingClass.getId()) : access.classIds();
+        List<CourseVideo> videos = classIds.stream().flatMap(id -> courseVideoRepository.findByClassIdAndDeletedFalseOrderBySortOrderAsc(id).stream()).toList();
+        List<CourseResource> resources = classIds.stream().flatMap(id -> courseResourceRepository.findByClassIdAndDeletedFalse(id).stream()).toList().stream()
                 .sorted(Comparator.comparing((CourseResource item) -> item.getSortOrder() == null ? Integer.MAX_VALUE : item.getSortOrder()))
                 .toList();
-        List<LearningTask> tasks = learningTaskRepository.findByClassIdAndDeletedFalse(classId);
+        List<LearningTask> tasks = classIds.stream().flatMap(id -> learningTaskRepository.findByClassIdAndDeletedFalse(id).stream()).toList();
 
         StringBuilder builder = new StringBuilder();
         builder.append("课程主题：").append(courseName).append('\n');
@@ -77,6 +89,21 @@ public class AiKnowledgeGraphService {
         }
         builder.append("\n请基于以下真实课程材料生成知识图谱，优先提取课程核心概念、章节结构、前置关系和关联关系。");
 
+        if(courses!=null){
+            try{
+                var chapters=MAPPER.readTree(teachingClass.getCourseInfoJson()).path("catalogNodes");
+                builder.append("\n【课程目录】\n");
+                int count=0;
+                for(var chapter:chapters){
+                    if(++count>40)break;
+                    builder.append(limitText(chapter.path("title").asText())).append('\n');
+                }
+                builder.append("\n【已确认的概念】\n");
+                topics.findByCourseIdAndDeletedFalse(courses.courseId()).stream()
+                    .filter(t->"CONFIRMED".equals(t.getStatus())).limit(30)
+                    .forEach(t->builder.append(limitText(t.getNodeName())).append('\n'));
+            }catch(java.io.IOException ex){throw new BusinessException(400,"请先检查课程目录。");}
+        }
         appendVideos(builder, videos);
         appendResources(builder, resources);
         appendTasks(builder, tasks);
@@ -106,7 +133,7 @@ public class AiKnowledgeGraphService {
         resources.stream().limit(MAX_CONTEXT_ITEMS).forEach(resource -> {
             builder.append("- 标题：").append(nullToEmpty(resource.getResourceTitle()));
             appendField(builder, "类型", resource.getResourceType());
-            appendField(builder, "文件", resource.getFileName());
+
             builder.append('\n');
         });
     }
@@ -120,7 +147,7 @@ public class AiKnowledgeGraphService {
         tasks.stream().limit(MAX_CONTEXT_ITEMS).forEach(task -> {
             builder.append("- 标题：").append(nullToEmpty(task.getTaskTitle()));
             appendField(builder, "类型", task.getTaskType());
-            appendField(builder, "说明", limitText(task.getDescription()));
+
             builder.append('\n');
         });
     }
@@ -139,7 +166,8 @@ public class AiKnowledgeGraphService {
 
     private AiKnowledgeGraphDraft parseDraft(String raw) {
         try {
-            JsonNode root = MAPPER.readTree(stripCodeFence(raw));
+            JsonNode root = AiOutput.object(raw);
+            AiOutput.draft(root,true);
             JsonNode nodesNode = root.path("nodes");
             JsonNode edgesNode = root.path("edges");
             if (!nodesNode.isArray() || nodesNode.isEmpty() || !edgesNode.isArray()) {
@@ -216,18 +244,6 @@ public class AiKnowledgeGraphService {
             case "CONTAINS", "PREREQUISITE", "RELATED" -> relationType;
             default -> "RELATED";
         };
-    }
-
-    private String stripCodeFence(String raw) {
-        String trimmed = trimToEmpty(raw);
-        if (trimmed.startsWith("```")) {
-            int firstLineBreak = trimmed.indexOf('\n');
-            int lastFence = trimmed.lastIndexOf("```");
-            if (firstLineBreak >= 0 && lastFence > firstLineBreak) {
-                return trimmed.substring(firstLineBreak + 1, lastFence).trim();
-            }
-        }
-        return trimmed;
     }
 
     private String trimToEmpty(String value) {

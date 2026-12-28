@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import { scopedClasses } from '../../stores/teaching'
+const classLabel = (id: number) => {
+  const cls = scopedClasses.value.find(item => item.id === id)
+  return cls ? `${cls.className} · ${cls.semester}` : ''
+}
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -72,8 +77,10 @@ async function loadData() {
       getTeacherQaQuestions({ status: statusFilter.value }),
       getTeacherQaMeetings(),
     ])
-    questions.value = questionRes.data
-    liveMeetings.value = meetingRes.data
+    const visible = new Set(scopedClasses.value.map(cls => cls.id))
+    questions.value = questionRes.data.filter(item => visible.has(item.classId))
+    liveMeetings.value = meetingRes.data.filter(item => visible.has(item.classId))
+    if (!questions.value.some(item => item.id === selectedDetail.value?.question.id)) selectedDetail.value = null
     if (!selectedDetail.value && questions.value.length > 0) {
       await selectQuestion(questions.value[0])
     }
@@ -186,7 +193,6 @@ onMounted(loadData)
     <header class="qa-dashboard modern-card">
       <div class="dashboard-intro">
         <h1 class="page-title">互动答疑</h1>
-        <p class="page-desc">查看学生疑问并回复，必要时可预约视频答疑会议。</p>
       </div>
 
       <div class="header-actions">
@@ -315,18 +321,18 @@ onMounted(loadData)
                 <span class="q-time">{{ formatTime(question.updatedAt || question.createdAt) }}</span>
               </div>
               <strong class="q-title">{{ question.title }}</strong>
-              <span class="q-course">{{ question.studentName || `学生 ${question.studentId}` }} · {{ question.className || `班级 ${question.classId}` }}</span>
+              <span class="q-course">{{ question.studentName || `学生 ${question.studentId}` }} · {{ classLabel(question.classId) }}</span>
             </div>
 
             <div v-if="questions.length === 0" class="empty-hint">
-              暂无匹配的学生提问。
+              {{ statusFilter ? '没有符合条件的提问' : '暂无学生提问' }}
             </div>
           </div>
         </div>
       </article>
 
       <!-- 中间：问题详情 & 消息记录 -->
-      <article class="modern-card panel-col detail-col">
+      <article v-if="questions.length || selectedDetail" class="modern-card panel-col detail-col">
         <div class="panel-body scroll-body no-padding" v-if="selectedDetail">
 
           <!-- 详情头部 -->
@@ -337,7 +343,7 @@ onMounted(loadData)
                 {{ statusText[selectedDetail.question.status] }}
               </span>
             </div>
-            <span class="detail-meta">{{ selectedDetail.question.studentName || `学生 ${selectedDetail.question.studentId}` }} · {{ selectedDetail.question.className || `班级 ${selectedDetail.question.classId}` }} · {{ formatTime(selectedDetail.question.createdAt) }}</span>
+            <span class="detail-meta">{{ selectedDetail.question.studentName || `学生 ${selectedDetail.question.studentId}` }} · {{ classLabel(selectedDetail.question.classId) }} · {{ formatTime(selectedDetail.question.createdAt) }}</span>
             <div class="question-bubble">
               <p>{{ selectedDetail.question.content }}</p>
             </div>
@@ -360,19 +366,19 @@ onMounted(loadData)
               <div class="msg-content"><p>{{ message.content }}</p></div>
             </div>
             <div v-if="!selectedDetail.messages.length" class="empty-msg-hint">
-              暂无消息记录，可在右侧回复学生。
+              暂无回复
             </div>
           </div>
 
         </div>
 
         <div class="empty-state" v-else>
-          <p>请在左侧选择一个问题</p>
+          <p>选择问题查看详情</p>
         </div>
       </article>
 
       <!-- 右侧：回复 & 预约 -->
-      <article class="modern-card panel-col action-col">
+      <article v-if="selectedDetail" class="modern-card panel-col action-col">
         <div class="card-header">
           <div class="card-title">
             <el-icon class="icon-blue"><Message /></el-icon>
@@ -380,7 +386,6 @@ onMounted(loadData)
           </div>
         </div>
 
-        <template v-if="selectedDetail">
           <div class="panel-body action-body">
 
             <!-- 回复区 -->
@@ -456,11 +461,6 @@ onMounted(loadData)
             </div>
 
           </div>
-        </template>
-
-        <div class="empty-state" v-else>
-          <p>选择左侧问题开始处理</p>
-        </div>
       </article>
 
     </div>
@@ -473,30 +473,30 @@ onMounted(loadData)
 
 /* =========== 设计系统变量 =========== */
 .wenshu-qa-container {
-  --primary-color: #1A62FF;
-  --primary-hover: #0D50E6;
-  --success-color: #00C48C;
+  --primary-color: var(--el-color-primary);
+  --primary-hover: var(--el-color-primary-dark-2);
+  --success-color: #087d69;
   --warning-color: #FF7D00;
   --danger-color: #F53F3F;
-  --text-main: #1D2129;
-  --text-regular: #4E5969;
-  --text-secondary: #86909C;
-  --border-light: #F2F3F5;
+  --text-main: #20363e;
+  --text-regular: #425c62;
+  --text-secondary: #61747b;
+  --border-light: #e2eaea;
   --bg-white: #FFFFFF;
-  --card-shadow: 0 4px 20px rgba(0, 0, 0, 0.03);
+  --card-shadow: none;
 
   flex: 1;
   width: 100%; height: 100%; min-height: 0;
   display: flex; flex-direction: column; gap: 20px; overflow: hidden;
   padding: 24px;
-  background: #f5f7fa;
+  background: #f5f7f8;
   box-sizing: border-box;
 }
 
 /* 基础卡片 */
 .modern-card {
   background: var(--bg-white);
-  border-radius: 20px;
+  border-radius: 10px;
   box-shadow: var(--card-shadow);
   border: 1px solid var(--border-light);
 }
@@ -515,15 +515,15 @@ onMounted(loadData)
 .status-chip.small { padding: 2px 6px; font-size: 11px; border-radius: 4px; }
 .status-chip.success { background: #E6FFF7; color: var(--success-color); }
 .status-chip.warning { background: #FFF7E8; color: var(--warning-color); }
-.status-chip.primary { background: #F0F4FF; color: var(--primary-color); }
-.status-chip.info { background: #F2F3F5; color: var(--text-secondary); }
+.status-chip.primary { background: #edf7f5; color: var(--primary-color); }
+.status-chip.info { background: #e2eaea; color: var(--text-secondary); }
 
 /* 通用按钮 */
 .primary-btn {
   display: flex; align-items: center; justify-content: center; gap: 6px;
   color: white; border: none; border-radius: 10px; background: var(--primary-color);
   cursor: pointer; font-weight: 600; font-size: 14px;
-  transition: 0.3s; box-shadow: 0 4px 12px rgba(26, 98, 255, 0.2);
+  transition: 0.3s; box-shadow: 0 4px 12px rgba(8, 127, 114, 0.2);
 }
 .primary-btn:hover:not(:disabled) { background: var(--primary-hover); transform: translateY(-1px); }
 .primary-btn:disabled { opacity: 0.6; cursor: not-allowed; box-shadow: none; }
@@ -531,14 +531,14 @@ onMounted(loadData)
   background: var(--bg-white); color: var(--primary-color);
   border: 1px solid #DCE5FF; box-shadow: none;
 }
-.primary-outline:hover:not(:disabled) { background: #F0F4FF; border-color: var(--primary-color); transform: none; }
+.primary-outline:hover:not(:disabled) { background: #edf7f5; border-color: var(--primary-color); transform: none; }
 
 .action-btn.ghost {
   background: var(--bg-white); color: var(--primary-color); border: 1px solid #DCE5FF;
   padding: 8px 16px; border-radius: 10px; font-size: 13px; font-weight: 600;
   cursor: pointer; display: flex; align-items: center; gap: 6px; transition: 0.3s; width: 100%; justify-content: center;
 }
-.action-btn.ghost:hover { background: #F0F4FF; border-color: var(--primary-color); }
+.action-btn.ghost:hover { background: #edf7f5; border-color: var(--primary-color); }
 
 .danger-btn {
   color: var(--danger-color);
@@ -556,22 +556,21 @@ onMounted(loadData)
 /* =========== 1. 顶部数据看板 =========== */
 .qa-dashboard {
   display: flex; justify-content: space-between; align-items: center;
-  padding: 20px 28px; flex-shrink: 0;
+  padding: 14px 22px; flex-shrink: 0;
 }
 .dashboard-intro { flex: 1; }
-.page-title { margin: 0 0 6px 0; font-size: 20px; font-weight: 700; color: var(--text-main); }
-.page-desc { margin: 0; font-size: 13px; color: var(--text-secondary); line-height: 1.5; }
+.page-title { margin: 0; font-size: 22px; font-weight: 600; color: var(--text-main); }
 
 .header-actions { display: flex; align-items: center; gap: 24px; }
 .stats-grid { display: flex; gap: 12px; }
 .stat-card {
   display: flex; align-items: center; gap: 10px;
-  padding: 12px 16px; background: #F7F8FA; border-radius: 14px; min-width: 120px;
+  padding: 0 12px; min-width: 108px;
 }
 .stat-icon { width: 36px; height: 36px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 18px; }
 .warning-light { background: #FFF7E8; color: var(--warning-color); }
 .success-light { background: #E6FFF7; color: var(--success-color); }
-.primary-light { background: #F0F4FF; color: var(--primary-color); }
+.primary-light { background: #edf7f5; color: var(--primary-color); }
 
 .stat-info { display: flex; flex-direction: column; }
 .stat-val { font-size: 20px; font-weight: 800; color: var(--text-main); line-height: 1; margin-bottom: 2px; }
@@ -597,13 +596,13 @@ onMounted(loadData)
   transition: 0.3s;
 }
 .live-card.is-pending {
-  background: linear-gradient(135deg, #F8FAFC 0%, #FFFFFF 100%);
+  background: #F8FAFC;
   border: 1px solid var(--border-light);
 }
 .live-card.is-active {
-  background: linear-gradient(135deg, #F0F4FF 0%, #FFFFFF 100%);
+  background: #edf7f5;
   border: 1px solid #DCE5FF;
-  box-shadow: 0 8px 24px rgba(26, 98, 255, 0.08);
+  box-shadow: 0 8px 24px rgba(8, 127, 114, 0.08);
 }
 
 .live-badge {
@@ -640,9 +639,9 @@ onMounted(loadData)
   animation: pulse-ring 2s infinite;
 }
 @keyframes pulse-ring {
-  0% { box-shadow: 0 0 0 0 rgba(26, 98, 255, 0.4); }
-  70% { box-shadow: 0 0 0 6px rgba(26, 98, 255, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(26, 98, 255, 0); }
+  0% { box-shadow: 0 0 0 0 rgba(8, 127, 114, 0.4); }
+  70% { box-shadow: 0 0 0 6px rgba(8, 127, 114, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(8, 127, 114, 0); }
 }
 
 /* =========== 3. 三栏主布局 =========== */
@@ -668,11 +667,12 @@ onMounted(loadData)
 
 /* --- 左侧：筛选 + 列表 --- */
 .filter-row { margin-bottom: 14px; }
-.filter-select { width: 100%; }
+.filter-select { width: 100%; max-width: 280px; }
+.panel-col:only-child { grid-column: 1 / -1; }
 .filter-select :deep(.el-input__wrapper) {
   background-color: #F7F8FA; border-radius: 10px; box-shadow: none; border: 1px solid transparent; height: 40px; padding: 0 14px; transition: 0.3s;
 }
-.filter-select :deep(.el-input__wrapper.is-focus) { background-color: var(--bg-white); border-color: var(--primary-color); box-shadow: 0 0 0 3px rgba(26, 98, 255, 0.1); }
+.filter-select :deep(.el-input__wrapper.is-focus) { background-color: var(--bg-white); border-color: var(--primary-color); box-shadow: 0 0 0 3px rgba(8, 127, 114, 0.1); }
 
 .question-list { display: flex; flex-direction: column; gap: 10px; }
 .question-item {
@@ -681,7 +681,7 @@ onMounted(loadData)
   display: flex; flex-direction: column; gap: 6px;
 }
 .question-item:hover { background: var(--bg-white); border-color: #DCE5FF; }
-.question-item.is-active { background: #F0F4FF; border-color: #1A62FF; box-shadow: 0 4px 12px rgba(26,98,255,0.08); }
+.question-item.is-active { background: #edf7f5; border-color: var(--el-color-primary); box-shadow: 0 4px 12px rgba(26,98,255,0.08); }
 
 .q-item-header { display: flex; justify-content: space-between; align-items: center; }
 .q-time { font-size: 11px; color: var(--text-secondary); }
@@ -692,13 +692,14 @@ onMounted(loadData)
 
 /* --- 中间：详情 & 消息 --- */
 .detail-col { padding: 0; }
+.detail-col:last-child { grid-column: 2 / -1; }
 .detail-header-box { padding: 20px; border-bottom: 1px solid var(--border-light); background: var(--bg-white); }
 .detail-title-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 6px; }
 .detail-title { margin: 0; font-size: 18px; font-weight: 700; color: var(--text-main); line-height: 1.4; }
 .detail-meta { font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 14px; }
 
 .question-bubble {
-  background: #F0F4FF; padding: 14px; border-radius: 14px; border-top-left-radius: 4px;
+  background: #edf7f5; padding: 14px; border-radius: 14px; border-top-left-radius: 4px;
 }
 .question-bubble p { margin: 0; font-size: 14px; color: var(--text-main); line-height: 1.6; white-space: pre-wrap; }
 
@@ -717,7 +718,7 @@ onMounted(loadData)
 .student .msg-sender { color: var(--text-secondary); }
 
 .msg-content { padding: 12px 16px; border-radius: 14px; font-size: 14px; line-height: 1.6; }
-.teacher .msg-content { background: #F0F4FF; color: var(--text-main); border-top-right-radius: 4px; }
+.teacher .msg-content { background: #edf7f5; color: var(--text-main); border-top-right-radius: 4px; }
 .student .msg-content { background: #F7F8FA; color: var(--text-main); border-top-left-radius: 4px; }
 .msg-content p { margin: 0; white-space: pre-wrap; }
 
@@ -750,7 +751,7 @@ onMounted(loadData)
 .modern-input :deep(.el-input__wrapper) { height: 42px; padding: 0 14px; }
 .modern-textarea :deep(.el-textarea__inner) { padding: 12px 14px; resize: none; font-family: inherit; }
 :deep(.el-input__wrapper.is-focus),
-:deep(.el-textarea__inner:focus) { background-color: var(--bg-white); border-color: var(--primary-color); box-shadow: 0 0 0 3px rgba(26, 98, 255, 0.1); }
+:deep(.el-textarea__inner:focus) { background-color: var(--bg-white); border-color: var(--primary-color); box-shadow: 0 0 0 3px rgba(8, 127, 114, 0.1); }
 
 .modern-datepicker { width: 100%; }
 
@@ -763,7 +764,7 @@ onMounted(loadData)
 /* =========== 响应式 =========== */
 @media (max-width: 1200px) {
   .qa-main-grid { grid-template-columns: 280px 1fr; }
-  .action-col { grid-column: span 2; }
+  .action-col { grid-column: 1 / -1; }
 }
 
 @media (max-width: 768px) {
@@ -776,6 +777,7 @@ onMounted(loadData)
   .live-card-action { margin-left: 0; margin-top: 12px; width: 100%; }
   .live-card-action button { width: 100%; justify-content: center; }
   .qa-main-grid { grid-template-columns: 1fr; overflow-y: auto; }
+  .detail-col:last-child { grid-column: 1 / -1; }
   .panel-col { overflow: visible; min-height: 400px; }
 }
 </style>

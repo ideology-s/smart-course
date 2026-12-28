@@ -38,6 +38,7 @@ public class CourseVideo extends BaseEntity {
     @Column(name = "duration_seconds")
     private Integer durationSeconds;
 
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
     @Column(name = "knowledge_node_ids_json", columnDefinition = "json")
     private String knowledgeNodeIdsJson;
 

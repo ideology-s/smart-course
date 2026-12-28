@@ -5,7 +5,7 @@ spring.datasource.username=${SMART_COURSE_DB_USERNAME:root}
 spring.datasource.password=${SMART_COURSE_DB_PASSWORD:}
 spring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver
 
-spring.jpa.hibernate.ddl-auto=update
+spring.jpa.hibernate.ddl-auto=${SMART_COURSE_DDL:validate}
 spring.jpa.open-in-view=false
 spring.jpa.properties.hibernate.format_sql=true
 spring.jpa.properties.hibernate.jdbc.time_zone=Asia/Shanghai
@@ -26,7 +26,7 @@ spring.servlet.multipart.max-file-size=500MB
 spring.servlet.multipart.max-request-size=500MB
 
 # KingbaseES datasource
-spring.datasource.kingbase.url=jdbc:postgresql://localhost:54321/smart_course
+spring.datasource.kingbase.url=${SMART_COURSE_KINGBASE_URL:jdbc:postgresql://localhost:15432/smart_course}
 spring.datasource.kingbase.username=system
 spring.datasource.kingbase.password=${SMART_COURSE_KINGBASE_PASSWORD:}
 spring.datasource.kingbase.driver-class-name=org.postgresql.Driver
@@ -45,3 +45,17 @@ dify.paper-generate-workflow-key=${SMART_COURSE_DIFY_PAPER_GENERATE_WORKFLOW_KEY
 dify.learning-recommendation-workflow-key=${SMART_COURSE_DIFY_LEARNING_RECOMMENDATION_WORKFLOW_KEY:}
 dify.exam-grading-workflow-key=${SMART_COURSE_DIFY_EXAM_GRADING_WORKFLOW_KEY:}
 dify.homework-grading-workflow-key=${SMART_COURSE_DIFY_HOMEWORK_GRADING_WORKFLOW_KEY:}
+
+# TASK-01. Comma-separated IDs of teachers allowed to edit the shared course.
+smart-course.catalog-editors=${SMART_COURSE_CATALOG_EDITORS:}
+smart-course.seed-foundation=${SMART_COURSE_SEED_FOUNDATION:false}
+smart-course.kingbase.ddl=${SMART_COURSE_KINGBASE_DDL:validate}
+
+# Offline by default. Set AI_PROVIDER explicitly to enable a configured provider.
+ai.provider=${AI_PROVIDER:DISABLED}
+ai.enabled=${AI_ENABLED:true}
+ai.gemini.api-key=${GEMINI_API_KEY:}
+ai.gemini.model=${GEMINI_MODEL:gemini-3.1-flash-lite}
+ai.per-user-minute=3
+ai.daily-limit=40
+file.upload-dir=${FILE_UPLOAD_DIR:uploads}

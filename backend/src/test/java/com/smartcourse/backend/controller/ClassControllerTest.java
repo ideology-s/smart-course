@@ -30,7 +30,7 @@ class ClassControllerTest {
                 teachingClassRepository,
                 classStudentRepository,
                 userRepository,
-                studentProfileRepository
+                mock(com.smartcourse.backend.service.FoundationDataService.class)
         );
 
         TeachingClass classOne = new TeachingClass();

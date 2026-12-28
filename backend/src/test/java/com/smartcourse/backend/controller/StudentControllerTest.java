@@ -226,7 +226,12 @@ class StudentControllerTest {
         when(gradeItemRepository.findByStudentId(1L)).thenReturn(List.of(gradeItem));
         when(videoLearningLogRepository.findByStudentId(1L)).thenReturn(List.of());
 
+        var book=mock(com.smartcourse.backend.service.GradebookService.class);
+        when(book.studentSummary(10L,1L)).thenReturn(new com.smartcourse.backend.service.GradebookService.Summary(
+                gradeItem.getScore(),null,BigDecimal.TEN,1));
+        org.springframework.test.util.ReflectionTestUtils.setField(controller,"gradebook",book);
         ApiResponse<Map<String, Object>> response = controller.getReport("Bearer user-1");
+        org.mockito.Mockito.verify(book).studentSummary(10L,1L);
 
         assertThat(response.getData())
                 .containsEntry("totalTasks", 1)

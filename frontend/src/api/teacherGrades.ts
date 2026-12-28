@@ -3,6 +3,7 @@ import request from './request'
 export interface ClassGradeStat {
   id: number
   name: string
+  semester?: string
   courseName?: string
   studentCount: number
   taskCount: number
@@ -90,6 +91,8 @@ export interface StudentGradeStat {
   id: number
   name: string
   studentNo: string
+  classId: number
+  semester: string
   className: string
   averageScore: number
   completionRate: number
@@ -153,18 +156,23 @@ export function getTeacherStudentStats(classId?: number) {
   })
 }
 
-export function generateStudentLearningRecommendation(data: { classId: number; studentId: number }) {
-  return request.post<any, { code: number; data: LearningRecommendation }>('/api/teacher/grades/student-recommendations', data)
+export function generateStudentLearningRecommendation(data: { classId: number; studentId: number }, regenerate = false, signal?: AbortSignal) {
+  return request.post<any, { code: number; data: LearningRecommendation }>('/api/teacher/grades/student-recommendations', data, {
+    timeout: 195000, params: { regenerate }, signal, skipGlobalErrorMessage: true,
+  })
+}
+
+export function savedLearningRecommendation(data: { classId: number; studentId: number }) {
+  return request.get<any, { code: number; data: Partial<LearningRecommendation> }>('/api/teacher/grades/student-recommendations', { params: data, skipGlobalErrorMessage: true })
 }
 
 export function getTeacherCourseStats() {
   return request.get<any, { code: number; data: CourseGradeStat[] }>('/api/teacher/grades/course-stats')
 }
 
-export function getTeacherClassAnalysis(courseName: string, classIds?: number[]) {
+export function getTeacherClassAnalysis(classIds?: number[]) {
   return request.get<any, { code: number; data: ClassAnalysisData }>('/api/teacher/grades/class-analysis', {
     params: {
-      courseName,
       classIds: classIds?.length ? classIds.join(',') : undefined,
     },
   })
@@ -175,18 +183,18 @@ export interface CourseGradeSettingsPayload {
   distribution: GradeDistributionItem[]
 }
 
-export function getTeacherCourseGradeSettings(courseName: string) {
+export function getTeacherCourseGradeSettings(classId: number) {
   return request.get<any, { code: number; data: CourseGradeSettingsPayload }>('/api/teacher/grades/course-settings', {
-    params: { courseName },
+    params: { classId },
   })
 }
 
-export function saveTeacherCourseGradeSettings(courseName: string, data: CourseGradeSettingsPayload) {
+export function saveTeacherCourseGradeSettings(classId: number, data: Partial<CourseGradeSettingsPayload>) {
   return request.put<any, { code: number; data: CourseGradeSettingsPayload }>('/api/teacher/grades/course-settings', data, {
-    params: { courseName },
+    params: { classId },
   })
 }
-export function exportTeacherGradeReport(params?: { courseName?: string; classId?: number; studentId?: number }) {
+export function exportTeacherGradeReport(params?: { semester?: string; classId?: number; studentId?: number }) {
   return request.get('/api/teacher/grades/export', {
     params,
     responseType: 'blob',

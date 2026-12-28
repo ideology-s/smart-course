@@ -2,1445 +2,455 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  ArrowLeft,
-  ArrowRight,
-  Bell,
-  CaretBottom,
-  ChatDotRound,
-  CircleCheckFilled,
-  Connection,
-  FolderOpened,
-  List,
-  MagicStick,
-  Memo,
-  Reading,
-  Refresh,
-  TrendCharts,
-  VideoPlay,
+  ArrowRight, Bell, ChatDotRound, CircleCheckFilled, Connection, Document, FolderOpened,
+  MagicStick, Memo, Reading, VideoPlay,
 } from '@element-plus/icons-vue'
-import { aiChat } from '../../api/ai'
-import { joinByInviteCode } from '../../api/classes'
-import { getResources } from '../../api/resources'
+import JoinClassForm from '../../components/student/JoinClassForm.vue'
+import { currentClass, studentScope } from '../../stores/studentClass'
 import { getContinueLearning, getStudentReport, getStudentReminders, getStudentTasks } from '../../api/student'
-import { ElMessage } from 'element-plus'
-import type { CourseResource } from '../../api/resources'
 import type { ContinueLearning, Reminder, StudentReport, StudentTaskSummary } from '../../api/student'
+import { getGrades, type GradeItem } from '../../api/grades'
+import { getResources, type CourseResource } from '../../api/resources'
+import { useUserStore } from '../../stores/user'
 
-const inviteCode = ref('')
-const joinLoading = ref(false)
-const joinDialogVisible = ref(false)
-const reportData = ref<StudentReport | null>(null)
-
-const resourcesLoading = ref(true)
-const resources = ref<CourseResource[]>([])
-const remindersLoading = ref(true)
+const loading = ref(false)
+const failed = ref(false)
+const tasks = ref<StudentTaskSummary[]>([])
+const latest = ref<GradeItem[]>([])
+const report = ref<StudentReport>()
+const lesson = ref<ContinueLearning>()
 const reminders = ref<Reminder[]>([])
-const homeTasks = ref<StudentTaskSummary[]>([])
-const homeTasksLoading = ref(true)
-const continueLearning = ref<ContinueLearning>({})
-const continueLoading = ref(true)
-const aiAskLoading = ref(false)
+// The reminder feed can contain several identical grade notices for the current class.
+const visibleReminders = computed(() => {
+  const grouped = new Map<string, Reminder & { count: number }>()
+  const rows: (Reminder & { count: number })[] = []
+  for (const item of reminders.value) {
+    const key = JSON.stringify([item.title, item.link, item.description])
+    const existing = grouped.get(key)
+    if (existing) {
+      existing.count++
+      continue
+    }
+    const row = { ...item, count: 1 }
+    rows.push(row)
+    if (item.type === 'GRADE') grouped.set(key, row)
+  }
+  return rows
+})
+const resources = ref<CourseResource[]>([])
+const chapterCount = computed(() => {
+  const course = currentClass.value
+  if (!course) return null
+  try {
+    const info = course.courseInfo ?? JSON.parse(course.courseInfoJson)
+    return Array.isArray(info?.catalogNodes) ? info.catalogNodes.length : null
+  } catch {
+    return null
+  }
+})
+const pending = computed(() => tasks.value
+  .filter(t => ['TODO','IN_PROGRESS','UPCOMING','OVERDUE'].includes(t.studentStatus))
+  .sort((a,b) => Number(a.studentStatus === 'OVERDUE') - Number(b.studentStatus === 'OVERDUE') || Number(b.taskType === 'EXAM') - Number(a.taskType === 'EXAM') || (a.deadlineAt || '9999').localeCompare(b.deadlineAt || '9999')))
+const kind: Record<string,string> = { EXAM:'考试', QUIZ:'测验', HOMEWORK:'作业', VIDEO:'视频', READING:'阅读', CHECKIN:'签到' }
+
+function displayTime(value?: string) {
+  return value ? value.slice(5, 16).replace('T',' ') : ''
+}
+
+async function load() {
+  const studentId = useUserStore().state.user?.id
+  const classId = studentScope.classId
+  if (!studentId || !classId) return
+  loading.value = true
+  failed.value = false
+  const results = await Promise.allSettled([
+    getStudentTasks(classId).then(r => { tasks.value = r.data }),
+    getContinueLearning(classId).then(r => { lesson.value = r.data }),
+    getStudentReport(classId).then(r => { report.value = r.data }),
+    getStudentReminders(classId).then(r => { reminders.value = r.data }),
+    getResources({ classId, pageSize: 4 }).then(r => { resources.value = r.data.records.slice(0, 4) }),
+    getGrades({ classId, studentId }).then(r => { latest.value = r.data.records.slice(0, 4) }),
+  ])
+  failed.value = results.some(r => r.status === 'rejected')
+  loading.value = false
+}
+
+onMounted(load)
+const resourceLabels: Record<string, string> = {
+  VIDEO: '视频', PPT: '课件', DOC: '文档', PDF: 'PDF', IMAGE: '图片', CODE: '代码', LINK: '链接', AUDIO: '音频'
+}
+
 const router = useRouter()
-const aiSuggestedQuestion = '我最近的学习情况有什么需要注意的？'
-const aiHomeReplyKey = 'student-home-ai-reply'
-
-const resourceTypeMeta: Record<string, { label: string; icon: typeof VideoPlay; color: string }> = {
-  PPT: { label: '课件', icon: Reading, color: 'blue-solid' },
-  PDF: { label: '文档', icon: List, color: 'green-solid' },
-  DOC: { label: '文档', icon: List, color: 'green-solid' },
-  CODE: { label: '代码', icon: Memo, color: 'orange-solid' },
-  LINK: { label: '链接', icon: ChatDotRound, color: 'blue-solid' },
-}
-
-function formatSize(bytes: number | null): string {
-  if (!bytes) return ''
-  if (bytes < 1024) return bytes + ' B'
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
-  return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
-}
-
-function formatTime(dateStr: string | null): string {
-  if (!dateStr) return ''
-  return dateStr.replace('T', ' ').slice(2, 16)
-}
-
-async function fetchResources() {
-  resourcesLoading.value = true
-  try {
-    const res = await getResources({ pageSize: 5 })
-    resources.value = res.data.records
-  } catch {
-    // handled by interceptor
-  } finally {
-    resourcesLoading.value = false
-  }
-}
-
-const reminderMeta: Record<string, { color: string; icon: typeof TrendCharts; timeColor: string }> = {
-  GRADE: { color: 'green', icon: TrendCharts, timeColor: '' },
-  TASK_DUE: { color: 'orange', icon: Memo, timeColor: 'highlight-orange' },
-  RESOURCE: { color: 'blue', icon: Reading, timeColor: '' },
-  QA_REPLY: { color: 'blue', icon: ChatDotRound, timeColor: '' },
-}
-
-function formatReminderTime(time: string): string {
-  if (!time) return ''
-  const d = new Date(time)
-  const now = new Date()
-  const diffMs = d.getTime() - now.getTime()
-  const diffHours = Math.round(diffMs / (1000 * 60 * 60))
-  if (diffHours > 0 && diffHours < 48) {
-    return `明天 ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')} 截止`
-  }
-  if (diffHours > -24 && diffHours <= 0) {
-    return `今天 ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`
-  }
-  return `${(d.getMonth() + 1).toString().padStart(2, '0')}-${d.getDate().toString().padStart(2, '0')} ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`
-}
-
-async function fetchReminders() {
-  remindersLoading.value = true
-  try {
-    const res = await getStudentReminders()
-    reminders.value = res.data
-  } catch {
-    // handled by interceptor
-  } finally {
-    remindersLoading.value = false
-  }
-}
-
-async function askAiFromHome() {
-  if (aiAskLoading.value) return
-  aiAskLoading.value = true
-  try {
-    const res = await aiChat(aiSuggestedQuestion)
-    sessionStorage.setItem(aiHomeReplyKey, res.data.reply || '')
-    await router.push({
-      path: '/student/ai-assistant',
-      query: {
-        question: aiSuggestedQuestion,
-        source: 'home',
-      },
-    })
-  } catch {
-    sessionStorage.removeItem(aiHomeReplyKey)
-    await router.push({
-      path: '/student/ai-assistant',
-      query: {
-        question: aiSuggestedQuestion,
-      },
-    })
-  } finally {
-    aiAskLoading.value = false
-  }
-}
-
-const taskTypeMeta: Record<string, { color: string; icon: typeof Memo }> = {
-  HOMEWORK: { color: 'orange', icon: Memo },
-  EXAM: { color: 'blue', icon: List },
-  READING: { color: 'blue', icon: Reading },
-  VIDEO: { color: 'purple', icon: VideoPlay },
-}
-
-function formatDeadline(time: string | null): string {
-  if (!time) return ''
-  const d = new Date(time)
-  const now = new Date()
-  const diffMs = d.getTime() - now.getTime()
-  const diffHours = Math.round(diffMs / (1000 * 60 * 60))
-  if (diffHours < 0) return '已过期'
-  if (diffHours < 24) return `今天 ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')} 截止`
-  if (diffHours < 48) return `明天 ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')} 截止`
-  return `${(d.getMonth() + 1).toString().padStart(2, '0')}-${d.getDate().toString().padStart(2, '0')} 截止`
-}
-
-const completedTaskCount = computed(() =>
-  homeTasks.value.filter(t => t.studentStatus === 'GRADED' || t.studentStatus === 'SUBMITTED').length
-)
-
-const displayedHomeTasks = computed(() => homeTasks.value.slice(0, 5))
-
-async function fetchHomeTasks() {
-  homeTasksLoading.value = true
-  try {
-    const res = await getStudentTasks()
-    homeTasks.value = res.data || []
-  } catch {
-    // handled by interceptor
-  } finally {
-    homeTasksLoading.value = false
-  }
-}
-
-async function fetchContinueLearning() {
-  continueLoading.value = true
-  try {
-    const res = await getContinueLearning()
-    continueLearning.value = res.data || {}
-  } catch {
-    // handled by interceptor
-  } finally {
-    continueLoading.value = false
-  }
-}
-
-const continueProgress = computed(() => Math.max(0, Math.min(100, continueLearning.value.progress ?? 0)))
-const continueCourseName = computed(() => continueLearning.value.courseName || '')
-const continueChapterTitle = computed(() => continueLearning.value.chapterTitle || '')
-const continueLastLearn = computed(() => continueLearning.value.lastLearn ? `上次学习：${continueLearning.value.lastLearn}` : '')
-const continueLink = computed(() => continueLearning.value.link || '/student/courses')
-const hasContinueLearning = computed(() => Boolean(continueLearning.value.classId && continueLearning.value.videoId))
-
-async function handleJoinClass() {
-  if (!inviteCode.value.trim()) {
-    ElMessage.warning('请输入邀请码')
-    return
-  }
-
-  joinLoading.value = true
-  try {
-    const res = await joinByInviteCode(inviteCode.value.trim())
-    ElMessage.success(`已加入班级课程：${res.data.className}`)
-    inviteCode.value = ''
-    joinDialogVisible.value = false
-  } catch {
-    // handled by interceptor
-  } finally {
-    joinLoading.value = false
-  }
-}
-
-async function fetchReport() {
-  try {
-    const res = await getStudentReport()
-    reportData.value = res.data
-  } catch {
-    // handled by interceptor
-  }
-}
-
-onMounted(() => {
-  fetchContinueLearning()
-  fetchResources()
-  fetchReminders()
-  fetchHomeTasks()
-  fetchReport()
+const draft = ref('')
+const showAllReminders = ref(false)
+const hasLesson = computed(() => Boolean(lesson.value?.videoId || lesson.value?.asset))
+const taskIcons: Partial<Record<string, typeof Memo>> = { VIDEO: VideoPlay, EXAM: Memo, READING: Reading, HOMEWORK: Document, QUIZ: Memo, CHECKIN: CircleCheckFilled }
+const reminderIcons = { GRADE: Memo, TASK_DUE: Bell, RESOURCE: FolderOpened, QA_REPLY: ChatDotRound }
+const studyTime = computed(() => {
+  const seconds = report.value?.studySeconds
+  if (seconds == null || seconds >= 3600) return (report.value?.studyHours ?? 0) + ' 小时'
+  if (seconds < 60) return seconds + ' 秒'
+  return Math.floor(seconds / 60) + ' 分钟'
 })
 
-const weekDays = ['一', '二', '三', '四', '五', '六', '日']
-
-const calendarDays = computed(() => {
-  const now = new Date()
-  const year = now.getFullYear()
-  const month = now.getMonth()
-  const today = now.getDate()
-
-  const firstDay = new Date(year, month, 1)
-  let startDay = firstDay.getDay() - 1
-  if (startDay < 0) startDay = 6
-
-  const daysInMonth = new Date(year, month + 1, 0).getDate()
-  const daysInPrevMonth = new Date(year, month, 0).getDate()
-
-  const days: Array<{ date: number; isPrev?: boolean; isNext?: boolean; isActive?: boolean; hasEvent?: boolean }> = []
-
-  for (let i = startDay - 1; i >= 0; i--) {
-    days.push({ date: daysInPrevMonth - i, isPrev: true })
-  }
-
-  for (let d = 1; d <= daysInMonth; d++) {
-    days.push({ date: d, isActive: d === today })
-  }
-
-  const remaining = 42 - days.length
-  for (let d = 1; d <= remaining; d++) {
-    days.push({ date: d, isNext: true })
-  }
-
-  return days
-})
-
-const calendarMonth = computed(() => {
-  const now = new Date()
-  return `${now.getFullYear()} 年 ${now.getMonth() + 1} 月`
-})
+function openAssistant() {
+  router.push({ path: '/student/ai-assistant', state: { studentQuestionDraft: draft.value.trim() } })
+}
+function deadline(task: StudentTaskSummary) {
+  if (task.studentStatus === 'UPCOMING') return displayTime(task.startAt) + ' 开考'
+  if (task.studentStatus === 'OVERDUE') return '已逾期'
+  if (task.deadlineAt) return displayTime(task.deadlineAt) + ' 截止'
+  return ''
+}
 </script>
 
 <template>
-  <div class="dashboard-wrapper">
-    <div class="dashboard-left">
-      <div class="grid-row-top">
-        <div class="dash-card continue-card">
-          <div class="card-header">
-            <div class="card-title"><el-icon class="icon-blue"><VideoPlay /></el-icon> 继续学习</div>
-            <RouterLink to="/student/courses" class="view-all">查看全部课程 <el-icon><ArrowRight /></el-icon></RouterLink>
-          </div>
-          <div class="continue-body" :class="{ 'is-empty': !continueLoading && !hasContinueLearning }">
-            <div class="video-cover" :class="{ 'is-empty': !continueLoading && !hasContinueLearning, 'is-loading': continueLoading }">
-              <template v-if="continueLoading">
-                <div class="cover-state">
-                  <el-icon><VideoPlay /></el-icon>
-                  <span>同步中</span>
+  <section class="dashboard" aria-label="学习首页">
+    <el-alert v-if="failed" type="warning" :closable="false">
+      部分数据加载失败。<el-button link type="primary" @click="load">重试</el-button>
+    </el-alert>
+    <el-skeleton v-if="loading" :rows="7" animated />
+    <div v-else class="dashboard-wrapper">
+      <div class="dashboard-left">
+        <div class="grid-row-top">
+          <article class="dash-card continue-card">
+            <header>
+              <h2><el-icon><VideoPlay /></el-icon>{{ hasLesson ? '继续学习' : '我的课程' }}</h2>
+              <RouterLink to="/student/courses">课程目录<el-icon><ArrowRight /></el-icon></RouterLink>
+            </header>
+            <div class="continue-body">
+              <div class="video-cover">
+                <el-icon><Reading /></el-icon>
+                <strong>{{ lesson?.chapterTitle || 'Python 编程与数据分析基础' }}</strong>
+                <span>{{ currentClass?.className }}</span>
+              </div>
+              <div class="course-details">
+                <span class="semester">{{ currentClass?.semester }}</span>
+                <h3>{{ hasLesson ? (lesson?.lastLearn || '上次学习') : (chapterCount ? '已发布 ' + chapterCount + ' 章' : '课程学习') }}</h3>
+                <span v-if="currentClass?.teacherName" class="teacher">{{ currentClass.teacherName }}</span>
+                <div class="progress-bar" v-if="hasLesson">
+                  <el-progress :percentage="lesson?.progress ?? 0" :show-text="false" color="#3b6cff" aria-label="视频进度" />
+                  <b>{{ lesson?.progress ?? 0 }}%</b>
                 </div>
-              </template>
-              <template v-else-if="hasContinueLearning">
-                <div class="course-cover-mark">
-                  <el-icon><Reading /></el-icon>
-                </div>
-                <div class="video-overlay-info">
-                  <div class="video-title-overlay">{{ continueChapterTitle || '继续上次学习' }}</div>
-                  <div class="video-time-overlay"><el-icon><Reading /></el-icon> {{ continueCourseName }}</div>
-                </div>
-              </template>
-              <template v-else>
-                <div class="cover-state">
-                  <el-icon><VideoPlay /></el-icon>
-                  <span>暂无学习记录</span>
-                </div>
-              </template>
-            </div>
-
-            <div class="course-details">
-              <template v-if="continueLoading">
-                <div class="tag-row">
-                  <span class="course-tag">同步后端</span>
-                </div>
-                <h2 class="chapter-title">正在获取学习进度</h2>
-                <p class="last-learn">正在同步你的课程学习记录...</p>
-              </template>
-              <template v-else-if="hasContinueLearning">
-                <div class="tag-row">
-                  <span class="course-tag">{{ continueCourseName || '课程学习' }}</span>
-                </div>
-                <h2 class="chapter-title">{{ continueChapterTitle || '继续上次学习' }}</h2>
-                <p class="last-learn">{{ continueLastLearn || '继续完成当前课程内容' }}</p>
-                <div class="progress-bar-wrapper">
-                  <el-progress :percentage="continueProgress" :show-text="false" color="#3B6CFF" stroke-width="6" />
-                  <span class="pct-text">{{ continueProgress }}%</span>
-                </div>
-              </template>
-              <template v-else>
-                <div class="tag-row">
-                  <span class="course-tag">等待学习记录</span>
-                </div>
-                <h2 class="chapter-title">还没有可继续学习的课程</h2>
-                <p class="last-learn">开始观看课程后，这里会自动同步进度。</p>
-              </template>
-              <RouterLink class="primary-btn continue-btn" :to="continueLink">
-                <el-icon><VideoPlay /></el-icon> {{ hasContinueLearning ? '继续学习' : '去选课程' }}
-              </RouterLink>
-            </div>
-          </div>
-        </div>
-
-        <div class="dash-card ai-assistant-card">
-          <div class="card-header">
-            <div class="card-title ai-text"><el-icon><MagicStick /></el-icon> AI 学习助理</div>
-            <span class="ai-badge">在线问答</span>
-          </div>
-          <div class="ai-body">
-            <p class="ai-message">
-              课程卡住、作业没思路，或者想要复习建议，<br />
-              都可以直接<span class="highlight-purple">问问他</span>。
-            </p>
-            <button class="ai-action-btn" type="button" :disabled="aiAskLoading" @click="askAiFromHome">
-              <el-icon><MagicStick /></el-icon> {{ aiAskLoading ? '正在询问' : '问问他' }}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div class="grid-row-middle">
-        <div class="dash-card task-center-card">
-          <div class="card-header">
-            <div class="card-title"><el-icon class="icon-dark"><Memo /></el-icon> 任务中心</div>
-            <RouterLink to="/student/tasks" class="view-all">查看全部任务 <el-icon><ArrowRight /></el-icon></RouterLink>
-          </div>
-          <div class="task-list">
-            <div v-if="homeTasksLoading" class="task-item">
-              <div class="task-icon blue-bg"><el-icon><List /></el-icon></div>
-              <div class="task-info">
-                <h4>加载中...</h4>
-                <p>正在获取任务列表</p>
+                <RouterLink class="continue-btn" :to="lesson?.link || '/student/courses'">
+                  <el-icon><VideoPlay /></el-icon>{{ hasLesson ? '继续学习' : '进入课程' }}
+                </RouterLink>
               </div>
             </div>
-            <template v-else>
-              <RouterLink
-                v-for="task in displayedHomeTasks"
-                :key="task.id"
-                class="task-item"
-                :to="`/student/tasks/${task.id}`"
-              >
-                <div class="task-icon" :class="(taskTypeMeta[task.taskType]?.color || 'blue') + '-bg'">
-                  <el-icon><component :is="taskTypeMeta[task.taskType]?.icon || Memo" /></el-icon>
-                </div>
+          </article>
+          <form class="dash-card ai-card" @submit.prevent="openAssistant">
+            <header><h2><el-icon><MagicStick /></el-icon>AI 学习助理</h2></header>
+            <textarea v-model="draft" aria-label="向 AI 助理提问" placeholder="想问什么 Python 问题？" rows="3" />
+            <button type="submit"><el-icon><MagicStick /></el-icon>{{ draft.trim() ? '去提问' : '打开 AI 助理' }}</button>
+          </form>
+        </div>
+
+        <div class="grid-row-middle">
+          <article class="dash-card task-center">
+            <header>
+              <h2><el-icon><Memo /></el-icon>任务中心</h2>
+              <RouterLink to="/student/tasks">全部任务<el-icon><ArrowRight /></el-icon></RouterLink>
+            </header>
+            <div class="task-list">
+              <RouterLink v-for="task in pending.slice(0, 5)" :key="task.id" class="task-item"
+                :to="'/student/tasks/' + task.id + (task.taskType === 'EXAM' ? '/quiz' : '')">
+                <el-icon><component :is="taskIcons[task.taskType] || Memo" /></el-icon>
                 <div class="task-info">
-                  <h4>{{ task.taskTitle }}</h4>
-                  <p>{{ task.taskType === 'HOMEWORK' ? '作业' : task.taskType === 'EXAM' ? '测验' : task.taskType === 'READING' ? '阅读' : '视频' }}</p>
+                  <h3 :title="task.taskTitle">{{ task.taskTitle }}</h3>
+                  <span>{{ kind[task.taskType] || '任务' }}{{ task.studentStatus === 'IN_PROGRESS' ? ' · 继续作答' : '' }}</span>
                 </div>
-                <div class="task-action">
-                  <span class="deadline-tag" :class="taskTypeMeta[task.taskType]?.color || 'orange'">{{ formatDeadline(task.deadlineAt) }}</span>
-                  <el-icon class="arrow-icon"><ArrowRight /></el-icon>
-                </div>
+                <span class="deadline" :class="{ overdue: task.studentStatus === 'OVERDUE' }">{{ deadline(task) }}</span>
+                <el-icon><ArrowRight /></el-icon>
               </RouterLink>
-              <p v-if="homeTasks.length === 0" class="empty-state-card">
-                <el-icon><Memo /></el-icon>
-                <span>暂无待办任务</span>
-              </p>
-            </template>
-          </div>
-          <div class="task-footer">
-            <span class="completed-text"><el-icon class="text-success"><CircleCheckFilled /></el-icon> 已提交 <strong>{{ completedTaskCount }}</strong> 项</span>
-            <el-icon><CaretBottom /></el-icon>
-          </div>
-        </div>
-
-        <div class="dash-card progress-overview-card">
-          <div class="card-header">
-            <div class="card-title">课程进度概览</div>
-          </div>
-          <div class="progress-body">
-            <div class="circle-chart">
-              <el-progress type="circle" :percentage="reportData?.completionRate ?? 0" :width="120" color="#10B981" stroke-width="8">
-                <template #default>
-                  <div class="circle-inner">
-                    <span class="circle-val">{{ reportData?.completionRate ?? 0 }}<small>%</small></span>
-                    <span class="circle-lbl">任务完成率</span>
-                  </div>
-                </template>
+              <p v-if="!pending.length">暂无待完成任务</p>
+            </div>
+            <footer v-if="report?.totalTasks">
+              <el-icon><CircleCheckFilled /></el-icon>已完成 {{ report.completedTasks }} 项
+            </footer>
+          </article>
+          <article class="dash-card progress-card">
+            <header>
+              <h2>课程进度概览</h2>
+              <RouterLink to="/student/reports">学习报告<el-icon><ArrowRight /></el-icon></RouterLink>
+            </header>
+            <div v-if="report" class="progress-body">
+              <el-progress type="circle" :width="120" :stroke-width="8" :percentage="report.completionRate ?? 0"
+                color="#10b981" aria-label="任务完成率">
+                <span class="percentage">{{ report.totalTasks ? report.completionRate + '%' : '—' }}</span>任务完成率
               </el-progress>
+              <dl>
+                <div><dt>学习任务</dt><dd>{{ report.completedTasks }} / {{ report.totalTasks }}</dd></div>
+                <div><dt>学习时长</dt><dd>{{ studyTime }}</dd></div>
+                <div><dt>平均成绩</dt><dd>{{ report.gradedCount ? report.averageScore + ' 分' : '—' }}</dd></div>
+              </dl>
             </div>
-            <div class="stats-list">
-              <div class="stat-item">
-                <div class="stat-lbl"><div class="dot green"></div> 已完成任务</div>
-                <div class="stat-val">{{ reportData?.completedTasks ?? 0 }} / {{ reportData?.totalTasks ?? 0 }}</div>
-              </div>
-              <div class="stat-item">
-                <div class="stat-lbl"><div class="dot blue"></div> 学习时长</div>
-                <div class="stat-val">
-                  <span>{{ (reportData?.studyHours ?? 0).toFixed(1) }} <small>小时</small></span>
-                </div>
-              </div>
-              <div class="stat-item">
-                <div class="stat-lbl"><div class="dot green"></div> 平均成绩</div>
-                <div class="stat-val">{{ reportData?.averageScore ?? 0 }} <small>分</small></div>
-              </div>
-            </div>
-          </div>
-          <div class="progress-footer">
-            <RouterLink to="/student/courses">进入课程学习 <el-icon><ArrowRight /></el-icon></RouterLink>
-          </div>
+            <section class="latest">
+              <header>
+                <h2>最新成绩</h2>
+                <RouterLink to="/student/grades">成绩反馈<el-icon><ArrowRight /></el-icon></RouterLink>
+              </header>
+              <RouterLink class="grade-row" v-for="g in latest" :key="g.taskId"
+                :to="{ path: '/student/grades', query: { taskId: g.taskId } }">
+                <span :title="g.taskTitle">{{ g.taskTitle }}</span><b>{{ g.score }} / {{ g.totalScore }}</b>
+              </RouterLink>
+              <p v-if="!latest.length">暂无已发布成绩</p>
+            </section>
+          </article>
         </div>
-      </div>
 
-      <div class="dash-card resources-card">
-        <div class="card-header">
-          <div class="card-title">推荐资源</div>
-          <RouterLink to="/student/resources" class="view-all">查看全部资源 <el-icon><ArrowRight /></el-icon></RouterLink>
-        </div>
-        <div class="resource-list">
-          <div v-if="resourcesLoading" class="resource-item ghost-item">
-            <div class="res-icon skeleton"></div>
-            <div class="res-info skeleton-lines">
-              <div class="s-line long"></div>
-              <div class="s-line short"></div>
-            </div>
-          </div>
-          <template v-else>
-            <RouterLink
-              v-for="res in resources"
-              :key="res.id"
-              class="resource-item"
-              to="/student/resources"
-            >
-              <div class="res-icon" :class="resourceTypeMeta[res.resourceType]?.color || 'blue-solid'">
-                <el-icon v-if="resourceTypeMeta[res.resourceType]?.icon"><component :is="resourceTypeMeta[res.resourceType].icon" /></el-icon>
-                <span v-else>{{ resourceTypeMeta[res.resourceType]?.label?.[0] || 'R' }}</span>
-              </div>
-              <div class="res-info">
-                <h4>{{ res.resourceTitle }}</h4>
-                <p>{{ resourceTypeMeta[res.resourceType]?.label || res.resourceType }} · {{ formatSize(res.fileSize) }}</p>
-                <p class="res-time">{{ formatTime(res.createdAt) }}</p>
-              </div>
+        <article class="dash-card resources">
+          <header>
+            <h2>教学资源</h2>
+            <RouterLink to="/student/resources">全部资源<el-icon><ArrowRight /></el-icon></RouterLink>
+          </header>
+          <div class="resource-list">
+            <RouterLink v-for="r in resources" :key="r.id" to="/student/resources">
+              <el-icon><VideoPlay v-if="r.resourceType === 'VIDEO'" /><Document v-else /></el-icon>
+              <span :title="r.resourceTitle">{{ r.resourceTitle }}</span>
+              <span>{{ resourceLabels[r.resourceType] || '资料' }}</span>
             </RouterLink>
-            <p v-if="resources.length === 0" class="empty-state-card">
-              <el-icon><FolderOpened /></el-icon>
-              <span>暂无推荐资源</span>
-            </p>
-          </template>
-        </div>
-      </div>
-    </div>
-
-    <div class="dashboard-right">
-      <div class="dash-card join-class-card">
-        <div class="card-header">
-          <div class="card-title"><el-icon class="icon-green"><Connection /></el-icon> 加入班级课程</div>
-        </div>
-        <p class="join-desc">输入教师提供的邀请码加入班级课程</p>
-        <div class="join-input-row">
-          <el-input
-            v-model="inviteCode"
-            placeholder="请输入邀请码"
-            clearable
-            class="invite-input"
-            @keyup.enter="joinDialogVisible = true; handleJoinClass()"
-          />
-          <el-button type="primary" :loading="joinLoading" @click="handleJoinClass">
-            加入
-          </el-button>
-        </div>
+            <p v-if="!resources.length">暂无资源</p>
+          </div>
+        </article>
       </div>
 
-      <div class="dash-card reminder-card">
-        <div class="card-header">
-          <div class="card-title">学习提醒</div>
-          <RouterLink to="/student/tasks" class="view-all">查看全部 <el-icon><ArrowRight /></el-icon></RouterLink>
-        </div>
-        <div class="timeline-container">
-          <div class="timeline-line"></div>
-          <div v-if="remindersLoading" class="timeline-item">
-            <div class="tl-dot blue"></div>
-            <div class="tl-icon blue-bg"><el-icon><Refresh /></el-icon></div>
-            <div class="tl-content">
-              <h4>加载中...</h4>
-              <p>正在获取学习提醒</p>
+      <aside class="dashboard-right">
+        <section class="dash-card join-class">
+          <header><h2><el-icon><Connection /></el-icon>加入教学班</h2></header>
+          <JoinClassForm />
+        </section>
+        <section class="dash-card reminders">
+          <header>
+            <h2>学习提醒</h2>
+            <button v-if="visibleReminders.length > 5" type="button" :aria-expanded="showAllReminders" @click="showAllReminders = !showAllReminders">
+              {{ showAllReminders ? '收起' : '查看全部' }}<el-icon><ArrowRight /></el-icon>
+            </button>
+          </header>
+          <RouterLink v-for="(item, i) in showAllReminders ? visibleReminders : visibleReminders.slice(0, 5)"
+            :key="i" class="timeline-item" :class="item.type" :to="item.link">
+            <el-icon><component :is="reminderIcons[item.type] || Bell" /></el-icon>
+            <div>
+              <h3>{{ item.title }}{{ item.count > 1 ? '（' + item.count + ' 项）' : '' }}</h3>
+              <p v-if="item.type !== 'GRADE' && item.description && item.description !== item.title">{{ item.description }}</p>
+              <time>{{ displayTime(item.time) }}</time>
             </div>
-          </div>
-          <template v-else>
-            <RouterLink
-              v-for="item in reminders"
-              :key="item.type + item.time"
-              class="timeline-item"
-              :to="item.link"
-            >
-              <div class="tl-dot" :class="reminderMeta[item.type]?.color || 'blue'"></div>
-              <div class="tl-icon" :class="(reminderMeta[item.type]?.color || 'blue') + '-bg'">
-                <el-icon><component :is="reminderMeta[item.type]?.icon || Memo" /></el-icon>
-              </div>
-              <div class="tl-content">
-                <h4>{{ item.title }}</h4>
-                <p>{{ item.description }}</p>
-                <span class="tl-time" :class="reminderMeta[item.type]?.timeColor || ''">{{ formatReminderTime(item.time) }}</span>
-              </div>
-            </RouterLink>
-            <p v-if="reminders.length === 0" class="empty-state-card">
-              <el-icon><Bell /></el-icon>
-              <span>暂无学习提醒</span>
-            </p>
-          </template>
-        </div>
-        <RouterLink class="view-all-btn" to="/student/tasks">查看全部提醒 <el-icon><ArrowRight /></el-icon></RouterLink>
-      </div>
-
-      <div class="dash-card calendar-card">
-        <div class="cal-header">
-          <div class="card-title">学习日历</div>
-          <div class="cal-controls">
-            <span class="month-txt">{{ calendarMonth }}</span>
-            <div class="arrows">
-              <button type="button"><el-icon><ArrowLeft /></el-icon></button>
-              <button type="button"><el-icon><ArrowRight /></el-icon></button>
-            </div>
-          </div>
-        </div>
-        <div class="cal-grid">
-          <div v-for="day in weekDays" :key="day" class="weekday">{{ day }}</div>
-          <div
-            v-for="(day, index) in calendarDays"
-            :key="index"
-            class="cal-day"
-            :class="{ 'prev-month': day.isPrev, 'next-month': day.isNext, 'is-active': day.isActive }"
-          >
-            {{ day.date }}
-          </div>
-        </div>
-      </div>
+          </RouterLink>
+          <p v-if="!visibleReminders.length">暂无提醒</p>
+        </section>
+      </aside>
     </div>
-  </div>
+  </section>
 </template>
 
 <style scoped>
-.dashboard-wrapper {
-  flex: 1;
-  display: flex;
-  gap: 20px;
+.dashboard {
   width: 100%;
   max-width: 1400px;
-  min-height: min-content;
   margin: 0 auto;
+  color: var(--text-main);
+  font-size: 14px;
+  --gap: 20px;
+  --muted: #61728b;
+  --line: #e6ebf4;
 }
-
-.dashboard-left {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-  min-width: 0;
-}
-
-.dashboard-right {
-  width: 320px;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
+.dashboard-wrapper { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: var(--gap) }
+.dashboard-left, .dashboard-right { display: flex; flex-direction: column; gap: var(--gap); min-width: 0 }
+.grid-row-top, .grid-row-middle, .resource-list { display: grid; gap: var(--gap) }
+.grid-row-top { grid-template-columns: minmax(0, 1.8fr) minmax(220px, 1fr) }
+.grid-row-middle, .resource-list { grid-template-columns: repeat(2, minmax(0, 1fr)) }
 .dash-card {
+  min-width: 0;
   padding: 20px;
-  border: 1px solid rgba(0, 0, 0, 0.02);
+  border: 1px solid #f0f2f7;
   border-radius: var(--border-radius-lg);
-  background: var(--bg-white);
+  background: white;
   box-shadow: var(--card-shadow);
 }
-
-.join-class-card {
-  border-color: #e0f2fe;
-  background: linear-gradient(135deg, #f0f9ff 0%, #ffffff 100%);
-}
-
-.icon-green {
-  color: #10b981;
-}
-
-.join-desc {
-  margin: 0 0 12px 0;
-  color: var(--text-secondary);
-  font-size: 13px;
-}
-
-.join-input-row {
-  display: flex;
-  gap: 8px;
-}
-
-.invite-input {
-  flex: 1;
-}
-
-.join-input-row .el-button {
-  flex-shrink: 0;
-}
-
-.card-header,
-.cal-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 16px;
-}
-
-.card-title {
+h2, h3, p, dl, dd { margin: 0 }
+a { color: inherit; text-decoration: none }
+a:hover { color: var(--primary-hover) }
+p, time { color: var(--muted); line-height: 1.65 }
+h2, header, header > a, header button, .progress-bar, footer, .continue-btn, .ai-card button {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--text-main);
-  font-size: 16px;
-  font-weight: 600;
 }
-
-.view-all,
-.progress-footer a {
-  display: flex;
-  align-items: center;
+header { justify-content: space-between; margin-bottom: 16px }
+h2 { font-size: 16px; font-weight: 600; line-height: 1.45 }
+h3 { font-size: 14px; line-height: 1.5; font-weight: 600 }
+header > a, header button {
+  padding: 0;
   gap: 2px;
-  color: var(--text-secondary);
+  color: var(--muted);
   font-size: 13px;
-  text-decoration: none;
+  border: 0;
+  background: none;
+  white-space: nowrap;
 }
-
-.task-item,
-.resource-item,
-.timeline-item,
-.primary-btn,
-.ai-action-btn,
-.view-all-btn {
-  color: inherit;
-  text-decoration: none;
-}
-
-.view-all:hover,
-.progress-footer a:hover {
-  color: var(--primary-color);
-}
-
-.primary-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  color: white;
-  border: none;
-  border-radius: 8px;
-  background: var(--primary-color);
-  cursor: pointer;
-  font-weight: 500;
-  transition: 0.2s;
-}
-
-.primary-btn:hover {
-  background: var(--primary-hover);
-}
-
-.grid-row-top {
-  display: grid;
-  grid-template-columns: 1.8fr 1fr;
-  gap: 20px;
-}
-
-.continue-body {
-  display: flex;
-  align-items: stretch;
-  gap: 20px;
-}
-
-.continue-body.is-empty {
-  align-items: center;
-}
-
+header button:hover { color: var(--primary-hover) }
+.continue-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px }
 .video-cover {
-  position: relative;
-  width: 220px;
-  height: 156px;
-  flex-shrink: 0;
-  overflow: hidden;
-  border-radius: 12px;
-  background: linear-gradient(135deg, #1e1b4b, #312e81);
-}
-
-.video-cover.is-loading,
-.video-cover.is-empty {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px dashed #c7d2fe;
-  background: #f8fbff;
-}
-
-.video-cover::after {
-  content: "";
-  position: absolute;
-  bottom: -30px;
-  left: -20%;
-  z-index: 1;
-  width: 140%;
-  height: 90px;
-  background: radial-gradient(ellipse at top, transparent 40%, rgba(255, 40, 100, 0.2) 100%);
-  filter: blur(10px);
-}
-
-.video-cover.is-loading::after,
-.video-cover.is-empty::after {
-  display: none;
-}
-
-.cover-state {
-  position: relative;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--primary-color);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.cover-state .el-icon {
-  font-size: 18px;
-}
-
-.course-cover-mark {
-  position: absolute;
-  top: 18px;
-  right: 18px;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  color: rgba(255, 255, 255, 0.78);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.12);
-}
-
-.course-cover-mark .el-icon {
-  font-size: 22px;
-}
-
-.video-overlay-info {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  z-index: 2;
-  width: 100%;
-  padding: 20px 16px 12px;
-  box-sizing: border-box;
-}
-
-.video-title-overlay {
-  margin-bottom: 4px;
-  color: white;
-  font-size: 20px;
-  font-weight: 600;
-}
-
-.video-time-overlay {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  color: rgba(255, 255, 255, 0.8);
-  font-size: 12px;
-}
-
-.course-details {
-  flex: 1;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  padding: 16px;
+  min-height: 156px;
+  border-radius: 12px;
+  color: white;
+  background: linear-gradient(135deg, #1e1b4b, #312e81 78%, #473181);
+  overflow-wrap: anywhere;
 }
-
-.course-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  color: var(--text-regular);
-  border-radius: 6px;
-  background: #f1f5f9;
-  font-size: 12px;
+.video-cover .el-icon {
+  margin: 0 0 auto auto;
+  height: 44px;
+  width: 44px;
+  font-size: 22px;
+  color: #e1e4ff;
+  border-radius: 12px;
+  background: rgb(255 255 255 / 12%);
+}
+.video-cover strong { font-size: 18px; margin: 8px 0 4px }
+.video-cover span { color: #e1e6ff; font-size: 13px }
+.course-details { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; overflow-wrap: anywhere }
+.semester { background: #f1f5f9; border-radius: 6px; padding: 4px 8px; color: #475569; font-size: 13px }
+.course-details h3 { font-size: 17px; line-height: 1.35 }
+.teacher { color: var(--muted); font-size: 13px; margin-bottom: auto }
+.progress-bar { width: 100%; font-size: 13px; color: var(--text-regular) }
+.progress-bar .el-progress { flex: 1 }
+.continue-btn, .ai-card button {
+  justify-content: center;
+  min-height: 36px;
+  margin-top: 6px;
+  border: 0;
+  border-radius: 8px;
+  font-size: 14px;
   font-weight: 500;
+  color: white;
+  background: var(--primary-color);
 }
-
-.course-tag.small {
-  padding: 2px 8px;
-  border: 1px solid var(--border-color);
-  background: #f8fafc;
-}
-
-.py-icon {
-  width: 14px;
-  height: 14px;
-}
-
-.chapter-title {
-  margin: 0 0 6px;
-  color: var(--text-main);
-  font-size: 18px;
-  font-weight: 600;
-}
-
-.last-learn {
-  margin: 0 0 12px;
-  color: var(--text-secondary);
-  font-size: 13px;
-}
-
-.progress-bar-wrapper {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-
-.progress-bar-wrapper .el-progress {
-  flex: 1;
-}
-
-.pct-text {
-  color: var(--text-regular);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.continue-btn {
-  width: 130px;
-  padding: 8px 0;
-  font-size: 14px;
-}
-
-.ai-assistant-card {
+.continue-btn { width: min(132px, 100%) }
+.continue-btn:hover { color: white; background: var(--primary-hover) }
+.ai-card {
   display: flex;
   flex-direction: column;
   border-color: #ede9fe;
-  background: linear-gradient(145deg, #f9f7ff 0%, #ffffff 100%);
+  background: linear-gradient(145deg, #f9f7ff, white);
 }
-
-.ai-text {
-  color: var(--ai-purple);
-}
-
-.ai-badge {
-  padding: 2px 8px;
-  color: var(--ai-purple);
-  border-radius: 12px;
-  background: #f3e8ff;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.ai-body {
+.ai-card h2 { color: #7644d6 }
+.ai-card textarea {
   flex: 1;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-}
-
-.ai-message {
-  margin: 0 0 16px;
-  color: var(--text-main);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.highlight-purple {
-  color: var(--ai-purple);
-  font-weight: 600;
-}
-
-.ai-action-btn {
   width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
+  border: 1px solid #e8e3f8;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 78%);
+  resize: none;
   padding: 10px;
-  color: white;
-  border: none;
-  border-radius: 8px;
-  background: linear-gradient(90deg, #a855f7, #8b5cf6);
-  box-shadow: 0 4px 12px rgba(139, 92, 246, 0.2);
-  cursor: pointer;
-  font-size: 14px;
-  font-weight: 500;
-  text-decoration: none;
-}
-
-.grid-row-middle {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20px;
-}
-
-.task-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-bottom: 12px;
-}
-
-.task-item {
-  display: flex;
-  align-items: center;
-  padding: 12px 14px;
-  border: 1px solid var(--border-color);
-  border-radius: 12px;
-  background: #fcfdfe;
-  color: inherit;
-  text-decoration: none;
-}
-
-.task-item:hover {
-  border-color: #dce5ff;
-  background: #f8fbff;
-}
-
-.task-icon {
-  width: 36px;
-  height: 36px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-right: 14px;
-  border-radius: 10px;
-  font-size: 18px;
-}
-
-.orange-bg {
-  color: var(--warning-color);
-  background: #fff7ed;
-}
-
-.blue-bg {
-  color: var(--primary-color);
-  background: #eff6ff;
-}
-
-.task-info {
-  flex: 1;
-}
-
-.task-info h4,
-.res-info h4,
-.tl-content h4 {
-  margin: 0 0 4px;
-  color: var(--text-main);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.task-info p,
-.res-info p,
-.tl-content p {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-
-.task-action {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.deadline-tag {
-  padding: 3px 6px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 500;
-}
-
-.deadline-tag.orange {
-  color: var(--warning-color);
-  border: 1px solid #ffedd5;
-  background: #fff7ed;
-}
-
-.primary-btn.small {
-  padding: 5px 14px;
-  font-size: 12px;
-}
-
-.task-footer {
-  display: flex;
-  justify-content: space-between;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-color);
-  color: var(--text-regular);
-  font-size: 13px;
-}
-
-.text-success {
-  color: var(--success-color);
-}
-
-.progress-body {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-  margin-bottom: 12px;
-}
-
-.circle-chart {
-  flex-shrink: 0;
-}
-
-.circle-inner {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-
-.circle-val {
-  color: var(--text-main);
-  font-size: 24px;
-  font-weight: bold;
-}
-
-.circle-lbl {
-  margin-top: 2px;
-  color: var(--text-secondary);
-  font-size: 11px;
-}
-
-.stats-list {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.stat-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-bottom: 8px;
-  border-bottom: 1px solid #f1f5f9;
-}
-
-.stat-lbl {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-regular);
-  font-size: 12px;
-}
-
-.dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
-
-.dot.green {
-  background: var(--success-color);
-}
-
-.dot.blue {
-  background: var(--primary-color);
-}
-
-.stat-val {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.stat-val.dual {
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 0;
-}
-
-.tag.green,
-.status-tag.green {
-  color: var(--success-color);
-  background: #ecfdf5;
-}
-
-.tag.green {
-  padding: 2px 4px;
-  border-radius: 4px;
-  font-size: 10px;
-}
-
-.progress-footer {
-  display: flex;
-  justify-content: center;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-color);
-}
-
-.resources-card,
-.calendar-card {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-}
-
-.resource-list {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 14px;
-}
-
-.resource-item {
-  position: relative;
-  display: flex;
-  align-items: center;
-  padding: 12px;
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
-  color: inherit;
-  text-decoration: none;
-}
-
-.resource-item:not(.ghost-item):hover {
-  border-color: #dce5ff;
-  background: #f8fbff;
-}
-
-.res-icon {
-  width: 38px;
-  height: 38px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-right: 12px;
-  color: white;
-  border-radius: 8px;
-  font-size: 18px;
-  font-weight: bold;
-}
-
-.blue-solid {
-  background: #3b82f6;
-}
-
-.purple-solid {
-  background: #a855f7;
-}
-
-.green-solid {
-  background: #22c55e;
-}
-
-.orange-solid {
-  background: #f97316;
-}
-
-.empty-hint {
-  padding: 30px 0;
-  text-align: center;
-  color: #94a3b8;
-  font-size: 13px;
-}
-
-.empty-state-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 36px 20px;
-  margin: 8px 0;
-  border-radius: 12px;
-  background: #f8fafc;
-  border: 1px dashed #e2e8f0;
-  color: #94a3b8;
-  font-size: 13px;
-}
-
-.empty-state-card .el-icon {
-  font-size: 28px;
-  color: #cbd5e1;
-}
-
-.status-tag {
-  position: absolute;
-  right: 12px;
-  bottom: 12px;
-  padding: 2px 6px;
-  border: 1px solid #d1fae5;
-  border-radius: 4px;
-  font-size: 10px;
-}
-
-.ghost-item {
-  border-color: transparent;
-  background: linear-gradient(90deg, #f8fafc 0%, #f1f5f9 50%, #f8fafc 100%);
-}
-
-.skeleton {
-  background: #e2e8f0;
-}
-
-.skeleton-lines {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.s-line {
-  height: 10px;
-  border-radius: 4px;
-  background: #e2e8f0;
-}
-
-.s-line.long {
-  width: 80%;
-}
-
-.s-line.short {
-  width: 40%;
-}
-
-.timeline-container {
-  position: relative;
-  margin-bottom: 16px;
-  padding-left: 16px;
-}
-
-.timeline-line {
-  position: absolute;
-  left: 19px;
-  top: 10px;
-  bottom: 10px;
-  z-index: 1;
-  width: 2px;
-  background: #e2e8f0;
-}
-
-.timeline-item {
-  position: relative;
-  z-index: 2;
-  display: flex;
-  align-items: flex-start;
-  margin-bottom: 20px;
-  color: inherit;
-  text-decoration: none;
-}
-
-.timeline-item:hover .tl-content h4 {
-  color: var(--primary-color);
-}
-
-.tl-dot {
-  position: absolute;
-  left: 0;
-  top: 12px;
-  z-index: 3;
-  width: 8px;
-  height: 8px;
-  border: 2px solid white;
-  border-radius: 50%;
-}
-
-.tl-dot.green {
-  background: var(--success-color);
-}
-
-.tl-dot.orange {
-  background: var(--warning-color);
-}
-
-.tl-dot.blue {
-  background: var(--primary-color);
-}
-
-.tl-icon {
-  width: 28px;
-  height: 28px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-left: 16px;
-  margin-right: 12px;
-  border-radius: 50%;
-  font-size: 14px;
-}
-
-.green-bg {
-  color: var(--success-color);
-  background: #ecfdf5;
-}
-
-.tl-content p {
-  margin-bottom: 4px;
-  color: var(--text-regular);
-}
-
-.tl-time {
-  color: var(--text-secondary);
-  font-size: 11px;
-}
-
-.highlight-orange {
-  color: var(--warning-color);
-  font-weight: 500;
-}
-
-.view-all-btn {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 10px;
-  color: var(--text-regular);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: transparent;
-  cursor: pointer;
-  font-size: 12px;
-  text-decoration: none;
-}
-
-.cal-controls {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.month-txt {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.arrows {
-  display: flex;
-  gap: 4px;
-}
-
-.arrows button {
-  width: 22px;
-  height: 22px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  background: transparent;
-  cursor: pointer;
-}
-
-.cal-grid {
-  display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  gap: 6px 0;
-  margin: auto 0;
-  text-align: center;
-}
-
-.weekday {
   margin-bottom: 6px;
-  color: var(--text-secondary);
-  font-size: 11px;
+  font: inherit;
+  line-height: 1.6;
+  color: inherit;
 }
-
-.cal-day {
-  position: relative;
-  width: 28px;
-  height: 28px;
+.ai-card textarea::placeholder { color: #635d7b }
+.ai-card button { background: linear-gradient(90deg, #9248e5, #8052ef); box-shadow: 0 4px 12px rgb(139 92 246 / 20%) }
+.ai-card button:hover { background: #7241d4 }
+.task-center { display: flex; flex-direction: column }
+.task-list { display: grid; gap: 10px; margin-bottom: auto }
+.task-item, .resource-list a {
   display: flex;
   align-items: center;
-  justify-content: center;
-  margin: 0 auto;
-  color: var(--text-main);
-  border-radius: 50%;
-  cursor: pointer;
-  font-size: 12px;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fbfcfe;
 }
-
-.cal-day.prev-month,
-.cal-day.next-month {
-  color: var(--border-color);
+.task-item:hover, .resource-list a:hover { background: #f3f7ff; border-color: #c9d8ff }
+.task-item > .el-icon, .resource-list .el-icon { flex: none; font-size: 17px }
+.task-item > .el-icon:last-child { color: #7083a0; font-size: 13px }
+.task-info { min-width: 0; flex: 1 }
+.task-info span, .resource-list span:last-child, time { color: var(--muted); font-size: 13px }
+.task-info h3, .grade-row span, .resource-list span:first-of-type { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.deadline { max-width: 45%; color: #40516b; font-size: 13px; text-align: right }
+.overdue { color: #b83737 }
+footer { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; color: #475569 }
+footer .el-icon, .join-class .el-icon { color: #0caa7b }
+.progress-body { display: flex; gap: 20px; align-items: center; margin-block: 20px }
+.progress-body :deep(.el-progress__text) { font-size: 13px !important; color: var(--muted) }
+.percentage { display: block; margin-bottom: 7px; font-size: 27px; font-weight: 700; color: var(--text-main) }
+dl { display: grid; flex: 1; gap: 16px }
+dl > div, .grade-row { display: flex; align-items: center; gap: 8px; justify-content: space-between }
+dt { color: #53637d; font-size: 13px }
+dt::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; background: #10b981 }
+dl div:nth-child(2) dt::before { background: var(--primary-color) }
+dd { font-weight: 600 }
+.latest { padding-top: 16px; border-top: 1px solid var(--line) }
+.latest header { margin-bottom: 8px }
+.grade-row { padding-block: 10px }
+.grade-row b { flex: none; font-weight: 600; color: #2955d9 }
+.resource-list { gap: 12px }
+.resource-list span:first-of-type { flex: 1 }
+.resource-list .el-icon { color: var(--primary-color) }
+.join-class { border-color: #e0f2fe; background: linear-gradient(135deg, #f0f9ff, white) }
+.reminders { overflow-wrap: anywhere }
+.timeline-item:last-child { padding-bottom: 0 }
+.timeline-item {
+  --accent: #3b6cff;
+  --surface: #edf4ff;
+  position: relative;
+  display: flex;
+  gap: 12px;
+  padding: 3px 0 24px 20px;
 }
-
-.cal-day.is-active {
-  color: white;
-  background: var(--primary-color);
-}
-
-.event-dot {
+.timeline-item.GRADE { --accent: #0daa78; --surface: #e9faf4 }
+.timeline-item.TASK_DUE { --accent: #d76312; --surface: #fff3e6 }
+.timeline-item::before {
+  content: '';
   position: absolute;
-  bottom: 2px;
-  left: 50%;
-  width: 4px;
-  height: 4px;
+  top: 16px;
+  left: 1px;
+  width: 7px; height: 7px;
   border-radius: 50%;
-  background: var(--success-color);
-  transform: translateX(-50%);
+  background: var(--accent);
 }
-
-.cal-day.is-active .event-dot {
-  background: white;
+.timeline-item:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  top: 28px;
+  bottom: -11px;
+  left: 4px;
+  width: 1px;
+  background: var(--line);
 }
-
-@media (max-width: 1180px) {
-  .dashboard-wrapper {
-    flex-direction: column;
-  }
-
-  .dashboard-right {
-    width: 100%;
-  }
+.timeline-item .el-icon { flex: none; width: 32px; height: 32px; color: var(--accent); background: var(--surface); border-radius: 50% }
+.timeline-item p { margin: 4px 0; font-size: 13px }
+.timeline-item time { display: block; margin-top: 4px }
+@media (max-width: 1460px) {
+  .dashboard-wrapper { grid-template-columns: minmax(0, 1fr) clamp(260px, 22.22vw, 320px) }
+}
+@media (max-width: 1360px) {
+  .dashboard { --gap: 14px }
+  .dash-card { padding: 16px }
+  .progress-body, .continue-body { gap: 12px }
+  .task-item { gap: 8px; padding-inline: 8px }
+}
+@media (max-width: 1250px) {
+  .dashboard-wrapper { grid-template-columns: minmax(0,1fr) }
+  .dashboard-right { display: grid; grid-template-columns: 1fr 1fr; align-items: start }
+}
+@media (max-width: 1000px) {
+  .progress-body { flex-wrap: wrap }
+  dl { min-width: 138px }
+  .continue-body { grid-template-columns: 1fr 1fr }
+  .deadline { max-width: 34% }
+}
+@media (max-width: 810px) {
+  .grid-row-top, .grid-row-middle, .dashboard-right, .resource-list { grid-template-columns: minmax(0, 1fr) }
+  .progress-body { justify-content: center }
+}
+@media (max-width: 520px) {
+  .continue-body { grid-template-columns: minmax(0, 1fr) }
+  .video-cover { min-height: 118px }
+  .task-item { flex-wrap: wrap }
+  .deadline { max-width: 100% }
+  .task-info { min-width: 60% }
 }
 </style>

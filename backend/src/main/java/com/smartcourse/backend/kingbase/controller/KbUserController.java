@@ -23,9 +23,14 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @Tag(name = "金仓-用户管理")
+@org.springframework.context.annotation.Profile("kingbase & !test")
 @RestController
 @RequestMapping("/api/kb")
 public class KbUserController {
+    // Do not let optional profile tickets authenticate a primary account with the same numeric ID.
+    private final com.smartcourse.backend.service.SessionTokens sessions =
+            new com.smartcourse.backend.service.SessionTokens();
+
 
     private final KbUserRepository userRepository;
     private final KbStudentProfileRepository studentProfileRepository;
@@ -98,7 +103,7 @@ public class KbUserController {
         }
 
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("token", "kb-user-" + saved.getId());
+        result.put("token", sessions.issue(saved.getId()));
         result.put("user", publicUser(saved));
         return ApiResponse.success(result);
     }
@@ -126,7 +131,7 @@ public class KbUserController {
         userRepository.save(user);
 
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("token", "kb-user-" + user.getId());
+        result.put("token", sessions.issue(user.getId()));
         result.put("user", publicUser(user));
         return ApiResponse.success(result);
     }
@@ -219,10 +224,17 @@ public class KbUserController {
     }
 
     private Long parseUserId(String authorization) {
-        if (authorization == null || !authorization.startsWith("Bearer kb-user-")) {
-            throw new BusinessException(401, "未登录或登录已过期");
-        }
-        return Long.valueOf(authorization.substring("Bearer kb-user-".length()));
+        Long id = authorization != null && authorization.startsWith("Bearer ")
+                ? sessions.resolve(authorization.substring(7)) : null;
+        if (id == null) throw new BusinessException(401, "未登录或登录已过期");
+        return id;
+    }
+
+    @PostMapping("/logout")
+    public ApiResponse<Void> logout(@RequestHeader("Authorization") String authorization) {
+        parseUserId(authorization);
+        sessions.revoke(authorization.substring(7));
+        return ApiResponse.success();
     }
 
     public static class RegisterRequest {

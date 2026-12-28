@@ -49,7 +49,7 @@ describe('explicit frontend api normal exception boundary cases', () => {
   })
 
   it('[normal] maps student register endpoint', () => {
-    const payload = { userType: 'STUDENT' as const, school: 'NEU', studentNo: 's001', email: 's@example.com', code: '123456', password: 'pw', confirmPassword: 'pw' }
+    const payload = { userType: 'STUDENT' as const, school: 'NEU', studentNo: 's001', email: 's@example.com', code: '482910', password: 'pw', confirmPassword: 'pw' }
 
     authApi.register(payload)
 
@@ -57,7 +57,7 @@ describe('explicit frontend api normal exception boundary cases', () => {
   })
 
   it('[normal] maps teacher register endpoint', () => {
-    const payload = { userType: 'TEACHER' as const, school: 'NEU', teacherNo: 't001', email: 't@example.com', code: '123456', password: 'pw', confirmPassword: 'pw', realName: 'Teacher' }
+    const payload = { userType: 'TEACHER' as const, school: 'NEU', teacherNo: 't001', email: 't@example.com', code: '482910', password: 'pw', confirmPassword: 'pw', realName: 'Teacher' }
 
     authApi.register(payload)
 
@@ -71,7 +71,7 @@ describe('explicit frontend api normal exception boundary cases', () => {
   })
 
   it('[normal] maps reset password endpoint', () => {
-    const payload = { email: 'a@example.com', code: '123456', password: 'new', confirmPassword: 'new' }
+    const payload = { email: 'a@example.com', code: '482910', password: 'new', confirmPassword: 'new' }
 
     authApi.resetPassword(payload)
 
@@ -157,19 +157,19 @@ describe('explicit frontend api normal exception boundary cases', () => {
 
     classApi.createClass(payload)
 
-    expect(requestMock.post).toHaveBeenLastCalledWith('/api/classes', payload)
+    expect(requestMock.post).toHaveBeenLastCalledWith('/api/classes', payload, { skipGlobalErrorMessage: true })
   })
 
   it('[normal] maps update class endpoint', () => {
     classApi.updateClass(10, { className: 'Class B' })
 
-    expect(requestMock.put).toHaveBeenLastCalledWith('/api/classes/10', { className: 'Class B' })
+    expect(requestMock.put).toHaveBeenLastCalledWith('/api/classes/10', { className: 'Class B' }, { skipGlobalErrorMessage: true })
   })
 
   it('[normal] maps delete class endpoint', () => {
     classApi.deleteClass(10)
 
-    expect(requestMock.delete).toHaveBeenLastCalledWith('/api/classes/10')
+    expect(requestMock.delete).toHaveBeenLastCalledWith('/api/classes/10', { skipGlobalErrorMessage: true })
   })
 
   it('[normal] maps imported classes endpoint', () => {
@@ -193,12 +193,13 @@ describe('explicit frontend api normal exception boundary cases', () => {
   it('[normal] builds course outline import form data', () => {
     const file = new File(['outline'], 'outline.xlsx')
 
-    courseApi.importCourseOutline(file)
+    courseApi.generateCourseCatalogDraft(700, file)
 
     const [url, body, config] = requestMock.post.mock.calls.at(-1)!
-    expect(url).toBe('/api/courses/outline/import')
+    expect(url).toBe('/api/ai/course-catalog-draft')
     expect((body as FormData).get('file')).toBe(file)
-    expect(config).toEqual({ headers: { 'Content-Type': 'multipart/form-data' } })
+    expect((body as FormData).get('courseId')).toBe('700')
+    expect(config).toMatchObject({ headers: { 'Content-Type': 'multipart/form-data' }, timeout: 195000, skipGlobalErrorMessage: true })
   })
 
   it('[normal] maps resource list endpoint with filters', () => {
@@ -247,7 +248,7 @@ describe('explicit frontend api normal exception boundary cases', () => {
 
     resourceApi.createVideoLog(payload)
 
-    expect(requestMock.post).toHaveBeenLastCalledWith('/api/video-logs', payload)
+    expect(requestMock.post).toHaveBeenLastCalledWith('/api/video-logs', payload, { skipGlobalErrorMessage: true })
   })
 
   it('[normal] builds file upload form data', () => {
@@ -405,19 +406,19 @@ describe('explicit frontend api normal exception boundary cases', () => {
 
     taskApi.createTask(payload)
 
-    expect(requestMock.post).toHaveBeenLastCalledWith('/api/tasks', payload)
+    expect(requestMock.post).toHaveBeenLastCalledWith('/api/tasks', payload, { skipGlobalErrorMessage: true })
   })
 
   it('[normal] maps update task endpoint', () => {
     taskApi.updateTask(7, { taskTitle: 'Updated' })
 
-    expect(requestMock.put).toHaveBeenLastCalledWith('/api/tasks/7', { taskTitle: 'Updated' })
+    expect(requestMock.put).toHaveBeenLastCalledWith('/api/tasks/7', { taskTitle: 'Updated' }, { skipGlobalErrorMessage: true })
   })
 
   it('[normal] maps delete task endpoint', () => {
     taskApi.deleteTask(7)
 
-    expect(requestMock.delete).toHaveBeenLastCalledWith('/api/tasks/7')
+    expect(requestMock.delete).toHaveBeenLastCalledWith('/api/tasks/7', { skipGlobalErrorMessage: true })
   })
 
   it('[normal] maps submit task endpoint', () => {
@@ -433,7 +434,7 @@ describe('explicit frontend api normal exception boundary cases', () => {
 
     taskApi.gradeSubmission(8, payload)
 
-    expect(requestMock.put).toHaveBeenLastCalledWith('/api/submissions/8/grade', payload)
+    expect(requestMock.put).toHaveBeenLastCalledWith('/api/submissions/8/grade', payload, { skipGlobalErrorMessage: true })
   })
 
   it('[normal] maps question list endpoint with filters', () => {
@@ -575,7 +576,7 @@ describe('explicit frontend api normal exception boundary cases', () => {
   it('[normal] maps ai knowledge graph draft endpoint', () => {
     knowledgeApi.generateKnowledgeGraphDraft(10)
 
-    expect(requestMock.post).toHaveBeenLastCalledWith('/api/ai/knowledge-graph-draft', { courseId: 10 })
+    expect(requestMock.post).toHaveBeenLastCalledWith('/api/ai/knowledge-graph-draft', { courseId: 10 }, { timeout: 195000, skipGlobalErrorMessage: true })
   })
 
   it('[normal] maps grade list endpoint', () => {
@@ -803,7 +804,7 @@ describe('explicit frontend api normal exception boundary cases', () => {
   it('[normal] maps ai chat endpoint', () => {
     aiApi.aiChat('hello', 'ctx')
 
-    expect(requestMock.post).toHaveBeenLastCalledWith('/api/ai/chat', { message: 'hello', context: 'ctx' })
+    expect(requestMock.post).toHaveBeenLastCalledWith('/api/ai/chat', { message: 'hello', context: 'ctx' }, {timeout: 195000})
   })
 
   it('[exception] rejects failed ai stream response', async () => {

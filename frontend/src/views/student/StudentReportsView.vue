@@ -1,11 +1,9 @@
 <script setup lang="ts">
+import { CircleCheckFilled, StarFilled, Timer, TrendCharts } from '@element-plus/icons-vue'
+import {clock} from '../../api/videoStudy'
+import MyVideos from '../../components/video/MyVideos.vue'
+import { studentScope } from '../../stores/studentClass'
 import { onMounted, ref } from 'vue'
-import {
-  CircleCheckFilled,
-  StarFilled,
-  Timer,
-  TrendCharts,
-} from '@element-plus/icons-vue'
 import { getStudentReport } from '../../api/student'
 import type { StudentReport } from '../../api/student'
 
@@ -15,7 +13,7 @@ const report = ref<StudentReport | null>(null)
 async function fetchReport() {
   loading.value = true
   try {
-    const res = await getStudentReport()
+    const res = await getStudentReport(studentScope.classId)
     report.value = res.data
   } catch {
     // handled by interceptor
@@ -31,287 +29,107 @@ function formatDate(dateStr: string): string {
 
 onMounted(fetchReport)
 
-const overviewItems = [
-  { label: '任务完成率', key: 'completionRate', suffix: '%', helper: (r: StudentReport) => `已完成 ${r.completedTasks}/${r.totalTasks} 项`, icon: CircleCheckFilled, tone: 'success' },
-  { label: '平均成绩', key: 'averageScore', suffix: '', helper: () => '加权平均分', icon: StarFilled, tone: 'warning' },
-  { label: '学习时长', key: 'studyHours', suffix: 'h', helper: () => '视频观看累计', icon: Timer, tone: 'primary' },
-  { label: '所属班级课程', key: 'classCount', suffix: ' 个', helper: (r: StudentReport) => `已批改 ${r.gradedCount} 次`, icon: TrendCharts, tone: 'primary' },
-]
 </script>
 
 <template>
   <section class="report-page">
     <header class="report-header">
-      <div class="header-copy">
-        <h1>个人学习报告</h1>
-        <p>汇总本阶段学习参与、任务完成、成绩变化与学习时长。</p>
-      </div>
-
-      <div v-if="report" class="report-meta-card">
-        <div>
-          <strong>学习报告</strong>
-          <span>生成时间：{{ formatDate(report.generatedAt) }}</span>
-        </div>
-      </div>
+      <h1>个人学习报告</h1>
+      <time v-if="report?.generatedAt" :datetime="report.generatedAt">
+        更新于 {{ formatDate(report.generatedAt) }}
+      </time>
     </header>
 
-    <div v-if="loading" class="loading-state">加载中...</div>
-
-    <section v-else-if="report" class="overview-grid" aria-label="学习概览">
-      <article v-for="item in overviewItems" :key="item.label" class="overview-card">
-        <div class="metric-icon" :class="item.tone">
-          <el-icon :size="22"><component :is="item.icon" /></el-icon>
-        </div>
-        <div class="metric-content">
-          <span>{{ item.label }}</span>
-          <strong>{{ (report as any)[item.key] }}{{ item.suffix }}</strong>
-          <p>{{ item.helper(report) }}</p>
-        </div>
-      </article>
-    </section>
-
-    <section v-if="report" class="report-detail-panel">
-      <h3>学习概况</h3>
-      <div class="detail-grid">
-        <div class="detail-item">
-          <span class="detail-label">总任务数</span>
-          <span class="detail-value">{{ report.totalTasks }}</span>
-        </div>
-        <div class="detail-item">
-          <span class="detail-label">已完成</span>
-          <span class="detail-value">{{ report.completedTasks }}</span>
-        </div>
-        <div class="detail-item">
-          <span class="detail-label">完成率</span>
-          <span class="detail-value">{{ report.completionRate }}%</span>
-        </div>
-        <div class="detail-item">
-          <span class="detail-label">平均分</span>
-          <span class="detail-value">{{ report.averageScore }}</span>
-        </div>
-        <div class="detail-item">
-          <span class="detail-label">学习时长</span>
-          <span class="detail-value">{{ report.studyHours }}h</span>
-        </div>
-        <div class="detail-item">
-          <span class="detail-label">所属班级课程</span>
-          <span class="detail-value">{{ report.classCount }}</span>
-        </div>
+    <el-skeleton v-if="loading" :rows="3" animated />
+    <dl v-else-if="report" class="overview" aria-label="学习概览">
+      <div>
+        <dt><el-icon class="success" aria-hidden="true"><CircleCheckFilled /></el-icon>任务完成率</dt>
+        <dd v-if="report.totalTasks">
+          {{ report.completionRate }}%
+          <span>{{ report.completedTasks }} / {{ report.totalTasks }} 项</span>
+        </dd>
+        <dd v-else class="muted">暂无任务</dd>
       </div>
-    </section>
+      <div>
+        <dt><el-icon class="warning" aria-hidden="true"><StarFilled /></el-icon>阶段成绩</dt>
+        <dd v-if="report.gradedCount && report.averageScore != null">{{ report.averageScore }}</dd>
+        <dd v-else class="muted">暂无成绩</dd>
+      </div>
+      <div>
+        <dt><el-icon class="primary" aria-hidden="true"><Timer /></el-icon>视频学习时长</dt>
+        <dd>{{ report.studySeconds != null ? clock(report.studySeconds) : report.studyHours + ' 小时' }}</dd>
+      </div>
+      <div>
+        <dt><el-icon class="primary" aria-hidden="true"><TrendCharts /></el-icon>已发布成绩</dt>
+        <dd>{{ report.gradedCount }} <span>项</span></dd>
+      </div>
+    </dl>
+    <el-empty v-else description="未能加载学习报告">
+      <el-button @click="fetchReport">重试</el-button>
+    </el-empty>
+    <MyVideos v-if="studentScope.classId" :class-id="studentScope.classId"/>
   </section>
 </template>
 
 <style scoped>
 .report-page {
-  --page-primary: #1a62ff;
-  --page-success: #00c48c;
-  --page-warning: #ff7d00;
-  --page-danger: #f53f3f;
-  --page-text: #1d2129;
-  --page-regular: #4e5969;
-  --page-muted: #86909c;
-  --page-border: #f2f3f5;
-
-  flex: 1;
   width: 100%;
   max-width: 1400px;
-  height: 100%;
   margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
+  color: #1d2129;
 }
-
-.report-header,
-.overview-card,
-.report-empty-panel {
-  border: 1px solid var(--page-border);
-  border-radius: 20px;
-  background: var(--bg-white);
+.report-header, .overview > div, .report-page :deep(.my-videos) {
+  background: white;
+  border: 1px solid #edf0f6;
+  border-radius: 18px;
   box-shadow: var(--card-shadow);
 }
-
 .report-header {
-  display: grid;
-  grid-template-columns: minmax(280px, 1fr) 360px;
-  gap: 24px;
-  align-items: center;
-  padding: 24px 32px;
-}
-
-.header-copy h1 {
-  margin: 0 0 8px;
-  color: var(--page-text);
-  font-size: 22px;
-  font-weight: 700;
-}
-
-.header-copy p {
-  margin: 0;
-  color: var(--page-muted);
-  font-size: 14px;
-  line-height: 1.6;
-}
-
-.report-meta-card {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 16px;
-  border-radius: 16px;
-  background: #f7f8fa;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 18px;
+  padding: 20px 26px;
 }
-
-.report-meta-card strong,
-.report-meta-card span {
-  display: block;
-}
-
-.report-meta-card strong {
-  color: var(--page-text);
-  font-size: 14px;
-}
-
-.report-meta-card span {
-  margin-top: 5px;
-  color: var(--page-muted);
-  font-size: 12px;
-}
-
-.report-meta-card button {
-  height: 38px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 0 16px;
-  color: white;
-  border: 0;
-  border-radius: 10px;
-  background: var(--page-primary);
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.overview-grid {
+h1 { margin: 0; font-size: 22px; font-weight: 700; }
+time, dt, dd span { font-size: 14px; font-weight: 400; color: #5d6a7e; }
+.overview {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 16px;
+  margin: 0 0 18px;
 }
-
-.overview-card {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 18px 20px;
+.overview > div {
+  position: relative;
+  display: grid;
+  align-content: center;
+  padding: 18px 12px 18px 78px;
 }
-
-.metric-icon {
+dt .el-icon {
+  display: grid;
+  position: absolute;
+  place-items: center;
+  left: 18px;
+  top: calc(50% - 22px);
   width: 44px;
   height: 44px;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   border-radius: 12px;
+  font-size: 22px;
 }
-
-.metric-icon.primary {
-  color: var(--page-primary);
-  background: #f0f4ff;
+.primary { color: var(--primary-color); background: #f0f4ff; }
+.success { color: #00a877; background: #e6fff7; }
+.warning { color: #e67700; background: #fff7e8; }
+dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 9px; font-size: 24px; font-weight: 700; margin: 5px 0 0; }
+dd.muted { font-size: 16px; line-height: 32px; color: #5d6a7e; }
+.report-page :deep(.my-videos .next) { background: #f0f4ff; color: #29499a; }
+.report-page :deep(.my-videos a) { color: #2955d9; }
+@media (max-width: 1190px) {
+  .overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-
-.metric-icon.success {
-  color: var(--page-success);
-  background: #e6fff7;
-}
-
-.metric-icon.warning {
-  color: var(--page-warning);
-  background: #fff7e8;
-}
-
-.metric-content span {
-  color: var(--page-muted);
-  font-size: 13px;
-}
-
-.metric-content strong {
-  display: block;
-  margin-top: 5px;
-  color: var(--page-text);
-  font-size: 24px;
-  line-height: 1;
-}
-
-.metric-content p {
-  margin: 6px 0 0;
-  color: var(--page-regular);
-  font-size: 12px;
-}
-
-.report-empty-panel {
-  flex: 1;
-  min-height: 280px;
-  display: grid;
-  place-content: center;
-  gap: 16px;
-  text-align: right;
-}
-
-.report-empty-panel strong {
-  color: var(--page-text);
-  font-size: 17px;
-}
-
-.report-empty-panel span {
-  max-width: 520px;
-  color: var(--page-muted);
-  font-size: 14px;
-  line-height: 1.7;
-  text-align: center;
-}
-
-.loading-state {
-  text-align: center; padding: 60px 20px; color: var(--page-muted); font-size: 14px;
-}
-
-.report-detail-panel {
-  background: var(--page-bg); border-radius: 18px; padding: 28px;
-  border: 1px solid var(--page-border);
-}
-.report-detail-panel h3 { margin: 0 0 20px; font-size: 17px; font-weight: 700; color: var(--page-text); }
-
-.detail-grid {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 16px;
-}
-.detail-item {
-  display: flex; flex-direction: column; gap: 6px;
-  padding: 16px; background: #F7F8FA; border-radius: 12px;
-}
-.detail-label { font-size: 13px; color: var(--page-muted); }
-.detail-value { font-size: 20px; font-weight: 700; color: var(--page-text); }
-
-@media (max-width: 860px) {
-  .overview-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .report-header {
-    padding: 20px;
-  }
-
-  .report-meta-card {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .trend-chart {
-    gap: 18px;
-  }
+@media (max-width: 620px) {
+  .overview { grid-template-columns: 1fr; gap: 10px; }
+  .report-header { padding-inline: 18px; }
 }
 </style>

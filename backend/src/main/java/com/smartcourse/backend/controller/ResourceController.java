@@ -9,6 +9,8 @@ import com.smartcourse.backend.dto.ApiRequests.UpdateResourceRequest;
 import com.smartcourse.backend.entity.ClassStudent;
 import com.smartcourse.backend.entity.CourseResource;
 import com.smartcourse.backend.entity.User;
+import com.smartcourse.backend.service.KnowledgeBindingService;
+import org.springframework.transaction.annotation.Transactional;
 import com.smartcourse.backend.entity.VideoLearningLog;
 import com.smartcourse.backend.repository.ClassStudentRepository;
 import com.smartcourse.backend.repository.CourseResourceRepository;
@@ -61,6 +63,9 @@ import org.w3c.dom.NodeList;
 
 @RestController
 public class ResourceController {
+    @Autowired private KnowledgeBindingService bindings;
+    @Autowired private com.smartcourse.backend.service.ClassAccess access;
+    @Autowired private com.smartcourse.backend.service.TeachingScope scope;
 
     private final CourseResourceRepository courseResourceRepository;
     private final VideoLearningLogRepository videoLearningLogRepository;
@@ -111,12 +116,13 @@ public class ResourceController {
     }
 
     @Operation(summary = "创建课程资源", description = "使用 multipart/form-data 上传资源文件，Swagger UI 会显示文件选择控件。")
+    @Transactional
     @PostMapping(value = "/api/resources", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiResponse<CourseResource> createResource(
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @Parameter(description = "班级 ID", required = true) @RequestParam Long classId,
             @Parameter(description = "所属课程目录节点 ID，空表示整门课程共享") @RequestParam(required = false) Long catalogNodeId,
-            @Parameter(description = "上传人 ID", required = true) @RequestParam Long uploaderId,
+            @Parameter(description = "上传人 ID", required = true) @RequestParam(required = false) Long uploaderId,
             @Parameter(description = "资源标题", required = true) @RequestParam String resourceTitle,
             @Parameter(description = "资源类型：VIDEO、PDF、PPT、DOC、LINK", required = true) @RequestParam String resourceType,
             @Parameter(description = "视频时长，单位秒") @RequestParam(required = false) Integer durationSeconds,
@@ -125,9 +131,11 @@ public class ResourceController {
             @Parameter(description = "资源文件", required = true) @RequestPart("file") MultipartFile file
     ) {
         Long teacherId = parseUserId(authorization);
-        ensureTeacherClass(classId, teacherId);
+        bindings.lock();
+        access.manage(classId);
+        access.chapter(catalogNodeId);
         return saveUploadedResource(classId, catalogNodeId, teacherId, resourceTitle, resourceType,
-                durationSeconds, knowledgeNodeIds, downloadEnabled, file);
+                durationSeconds, bindings.optional(knowledgeNodeIds, null), downloadEnabled, file);
     }
 
     private ApiResponse<CourseResource> saveUploadedResource(
@@ -167,7 +175,12 @@ public class ResourceController {
             Integer page,
             Integer pageSize
     ) {
-        return listResourcesInternal(null, classId, resourceType, keyword, page, pageSize, false);
+        return listResourcesInternal(null, classId, resourceType, keyword, page, pageSize, false, null);
+    }
+
+    public ApiResponse<PageResult<CourseResource>> listResources(String authorization, Long classId, String resourceType,
+            String keyword, Integer page, Integer pageSize) {
+        return listResources(authorization, classId, resourceType, keyword, page, pageSize, null);
     }
 
     @GetMapping("/api/resources")
@@ -177,9 +190,11 @@ public class ResourceController {
             @RequestParam(required = false) String resourceType,
             @RequestParam(required = false) String keyword,
             @RequestParam(defaultValue = "1") Integer page,
-            @RequestParam(defaultValue = "10") Integer pageSize
+            @RequestParam(defaultValue = "10") Integer pageSize,
+            @RequestParam(required = false) List<Long> knowledgeNodeIds
     ) {
-        return listResourcesInternal(parseUserId(authorization), classId, resourceType, keyword, page, pageSize, true);
+        if (classId != null) access.read(classId);
+        return listResourcesInternal(parseUserId(authorization), classId, resourceType, keyword, page, pageSize, true, knowledgeNodeIds);
     }
 
     private ApiResponse<PageResult<CourseResource>> listResourcesInternal(
@@ -189,20 +204,33 @@ public class ResourceController {
             String keyword,
             Integer page,
             Integer pageSize,
-            boolean filterByUser
+            boolean filterByUser,
+            List<Long> knowledgeNodeIds
     ) {
-        Set<Long> accessibleClassIds = filterByUser ? accessibleClassIds(userId) : Set.of();
+        Set<Long> classIds = !filterByUser ? Set.of() : classId != null ? Set.of(classId) : access.classIds();
+        List<CourseResource> candidates = filterByUser
+                ? new java.util.ArrayList<>(courseResourceRepository.findByClassIdInAndDeletedFalse(classIds))
+                : courseResourceRepository.findAll();
+        if (filterByUser) candidates.removeIf(r -> !classIds.contains(r.getClassId()));
+        if (filterByUser && !access.isTeacher()) {
+            Set<Long> assigned = scope.assignedResources(classIds);
+            if (!assigned.isEmpty()) courseResourceRepository.findAllById(assigned).stream()
+                    .filter(resource -> !classIds.contains(resource.getClassId())).forEach(candidates::add);
+            candidates.removeIf(resource -> !scope.publishedResource(resource));
+        }
         String safeKeyword = keyword == null ? "" : keyword.trim();
-        List<CourseResource> records = courseResourceRepository.findAll().stream()
+        List<CourseResource> records = candidates.stream()
                 .filter(resource -> !Boolean.TRUE.equals(resource.getDeleted()))
-                .filter(resource -> !filterByUser || isAccessibleResource(resource, userId, accessibleClassIds))
-                .filter(resource -> classId == null || classId.equals(resource.getClassId()))
+                .filter(resource -> !filterByUser || !access.isTeacher()
+                        || userId.equals(resource.getUploaderId()) && classIds.contains(resource.getClassId()))
+                .filter(resource -> filterByUser || classId == null || classId.equals(resource.getClassId()))
+                .filter(resource -> KnowledgeBindingService.matches(resource.getKnowledgeNodeIdsJson(), knowledgeNodeIds))
                 .filter(resource -> resourceType == null || resourceType.isBlank() || resourceType.equals(resource.getResourceType()))
                 .filter(resource -> safeKeyword.isBlank()
                         || resource.getResourceTitle().contains(safeKeyword)
                         || (resource.getFileName() != null && resource.getFileName().contains(safeKeyword)))
-                .peek(this::fillDisplayNames)
                 .toList();
+        fillDisplayNames(records);
         return ApiResponse.success(new PageResult<>(records, page, pageSize, (long) records.size()));
     }
 
@@ -215,12 +243,14 @@ public class ResourceController {
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @PathVariable Long resourceId
     ) {
-        return ApiResponse.success(findAuthorizedResource(resourceId, parseUserId(authorization)));
+        scope.readResource(resourceId);
+        return ApiResponse.success(findActiveResource(resourceId));
     }
 
 
     @GetMapping("/api/resources/{resourceId}/preview")
     public ApiResponse<Map<String, Object>> previewResource(@PathVariable Long resourceId) {
+        scope.readResource(resourceId);
         CourseResource resource = findActiveResource(resourceId);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("resourceId", resource.getId());
@@ -257,8 +287,16 @@ public class ResourceController {
         return ApiResponse.success(result);
     }
     @PostMapping(value = "/api/files/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ApiResponse<FileUploadResponse> uploadFile(@RequestParam("file") MultipartFile file) {
-        StoredFile storedFile = storeFile(file);
+    public ApiResponse<FileUploadResponse> uploadOwnedFile(@RequestParam("file") MultipartFile file) {
+        return uploadFile(file, "users/" + access.userId() + "/");
+    }
+
+    public ApiResponse<FileUploadResponse> uploadFile(MultipartFile file) {
+        return uploadFile(file, "");
+    }
+
+    private ApiResponse<FileUploadResponse> uploadFile(MultipartFile file, String folder) {
+        StoredFile storedFile = storeFile(file, folder);
         return ApiResponse.success(new FileUploadResponse(
                 storedFile.fileUrl(),
                 storedFile.fileName(),
@@ -267,21 +305,22 @@ public class ResourceController {
         ));
     }
 
+    @Transactional
     @PostMapping(value = "/api/resources/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiResponse<CourseResource> uploadAndCreateResource(
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestParam("file") MultipartFile file,
             @RequestParam Long classId,
             @RequestParam(required = false) Long catalogNodeId,
-            @RequestParam Long uploaderId,
+            @RequestParam(required = false) Long uploaderId,
             @RequestParam String resourceTitle,
             @RequestParam String resourceType,
             @Parameter(description = "视频时长，单位秒") @RequestParam(required = false) Integer durationSeconds,
-            @RequestParam(defaultValue = "true") Boolean downloadEnabled
+            @RequestParam(defaultValue = "true") Boolean downloadEnabled,
+            @RequestParam(required = false) List<Long> knowledgeNodeIds
     ) {
-        Long teacherId = parseUserId(authorization);
-        ensureTeacherClass(classId, teacherId);
-        return saveResourceUpload(file, classId, catalogNodeId, teacherId, resourceTitle, resourceType, durationSeconds, downloadEnabled);
+        return createResource(authorization, classId, catalogNodeId, uploaderId, resourceTitle, resourceType,
+                durationSeconds, knowledgeNodeIds, downloadEnabled, file);
     }
 
     public ApiResponse<CourseResource> uploadAndCreateResource(
@@ -294,36 +333,8 @@ public class ResourceController {
             Integer durationSeconds,
             Boolean downloadEnabled
     ) {
-        return saveResourceUpload(file, classId, catalogNodeId, uploaderId, resourceTitle, resourceType, durationSeconds, downloadEnabled);
-    }
-
-    private ApiResponse<CourseResource> saveResourceUpload(
-            MultipartFile file,
-            Long classId,
-            Long catalogNodeId,
-            Long uploaderId,
-            String resourceTitle,
-            String resourceType,
-            Integer durationSeconds,
-            Boolean downloadEnabled
-    ) {
-        StoredFile storedFile = storeFile(file);
-
-        CourseResource resource = new CourseResource();
-        resource.setClassId(classId);
-        resource.setCatalogNodeId(catalogNodeId);
-        resource.setUploaderId(uploaderId);
-        resource.setResourceTitle(resourceTitle);
-        resource.setResourceType(resourceType);
-        resource.setFileUrl(storedFile.fileUrl());
-        resource.setFileName(storedFile.fileName());
-        resource.setFileSize(storedFile.fileSize());
-        resource.setMimeType(storedFile.mimeType());
-        resource.setDurationSeconds(durationSeconds);
-        resource.setPreviewStatus("READY");
-        resource.setDownloadEnabled(Boolean.TRUE.equals(downloadEnabled));
-        resource.setSortOrder(0);
-        return ApiResponse.success(courseResourceRepository.save(resource));
+        return saveUploadedResource(classId, catalogNodeId, uploaderId, resourceTitle, resourceType,
+                durationSeconds, null, Boolean.TRUE.equals(downloadEnabled), file);
     }
 
     @PostMapping("/api/video-logs")
@@ -331,6 +342,8 @@ public class ResourceController {
         if (request == null || request.resourceId() == null || request.studentId() == null) {
             throw new BusinessException(400, "日志参数不完整");
         }
+        access.self(request.studentId());
+        scope.readResource(request.resourceId());
         CourseResource resource = findActiveResource(request.resourceId());
         if (!"VIDEO".equalsIgnoreCase(resource.getResourceType())) {
             throw new BusinessException(400, "只有视频资源可以记录学习日志");
@@ -359,6 +372,7 @@ public class ResourceController {
     @GetMapping("/api/resources/{resourceId}/tracking")
     public ApiResponse<Map<String, Object>> getResourceTracking(@PathVariable Long resourceId) {
         CourseResource resource = findActiveResource(resourceId);
+        scope.ownResource(resource);
         List<VideoLearningLog> logs = "VIDEO".equalsIgnoreCase(resource.getResourceType())
                 ? videoLearningLogRepository.findByResourceIdOrVideoId(resourceId, resourceLogVideoId(resourceId))
                 : List.of();
@@ -657,6 +671,10 @@ public class ResourceController {
     }
 
     private StoredFile storeFile(MultipartFile file) {
+        return storeFile(file, "");
+    }
+
+    private StoredFile storeFile(MultipartFile file, String folder) {
         if (file.isEmpty()) {
             throw new BusinessException(400, "文件不能为空");
         }
@@ -667,7 +685,8 @@ public class ResourceController {
             if (originalFilename != null && originalFilename.contains(".")) {
                 extension = originalFilename.substring(originalFilename.lastIndexOf("."));
             }
-            String datePath = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy/MM"));
+            if (!extension.matches("[.][a-zA-Z0-9]{1,12}")) extension = "";
+            String datePath = folder + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy/MM"));
             String newFilename = UUID.randomUUID().toString().replace("-", "") + extension;
 
             Path uploadPath = Paths.get(uploadDir, datePath).toAbsolutePath();
@@ -811,42 +830,51 @@ public class ResourceController {
     private record StoredFile(String fileUrl, String fileName, Long fileSize, String mimeType) {
     }
 
-    private void fillDisplayNames(CourseResource resource) {
-        if (resource.getClassId() != null) {
-            teachingClassRepository.findById(resource.getClassId())
-                    .filter(item -> !Boolean.TRUE.equals(item.getDeleted()))
-                    .ifPresent(item -> resource.setClassName(item.getClassName()));
-        }
-        if (resource.getUploaderId() != null) {
-            userRepository.findByIdAndDeletedFalse(resource.getUploaderId())
-                    .ifPresent(item -> resource.setUploaderName(item.getRealName()));
+    private void fillDisplayNames(List<CourseResource> records) {
+        if (records.isEmpty()) return;
+        var classes = records.stream().map(CourseResource::getClassId).filter(java.util.Objects::nonNull).distinct().toList();
+        var teachers = records.stream().map(CourseResource::getUploaderId).filter(java.util.Objects::nonNull).distinct().toList();
+        Map<Long, String> names = new LinkedHashMap<>(), users = new LinkedHashMap<>();
+        teachingClassRepository.findAllById(classes).stream().filter(c -> !Boolean.TRUE.equals(c.getDeleted()))
+                .forEach(c -> names.put(c.getId(), c.getClassName()));
+        userRepository.findAllById(teachers).stream().filter(u -> !Boolean.TRUE.equals(u.getDeleted()))
+                .forEach(u -> users.put(u.getId(), u.getRealName()));
+        for (CourseResource resource : records) {
+            resource.setClassName(names.get(resource.getClassId()));
+            resource.setUploaderName(users.get(resource.getUploaderId()));
         }
     }
 
+    @Transactional
     @PutMapping("/api/resources/{resourceId}")
     public ApiResponse<CourseResource> updateResource(
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @PathVariable Long resourceId,
             @RequestBody UpdateResourceRequest request
     ) {
+        bindings.lock();
         CourseResource resource = findTeacherResource(resourceId, parseUserId(authorization));
-        return updateResourceInternal(resource, request);
+        access.chapter(request.catalogNodeId());
+        if (request.fileUrl() != null && !request.fileUrl().equals(resource.getFileUrl())) {
+            throw new BusinessException(400, "请通过上传接口替换资源文件");
+        }
+        return updateResourceInternal(resource, request, bindings.optional(request.knowledgeNodeIds(), resource.getKnowledgeNodeIdsJson()));
     }
 
     public ApiResponse<CourseResource> updateResource(Long resourceId, UpdateResourceRequest request) {
         CourseResource resource = courseResourceRepository.findById(resourceId)
                 .orElseThrow(() -> new BusinessException(404, "资源不存在"));
-        return updateResourceInternal(resource, request);
+        return updateResourceInternal(resource, request, request.knowledgeNodeIds());
     }
 
-    private ApiResponse<CourseResource> updateResourceInternal(CourseResource resource, UpdateResourceRequest request) {
+    private ApiResponse<CourseResource> updateResourceInternal(CourseResource resource, UpdateResourceRequest request, List<Long> selected) {
         if (request.resourceTitle() != null) {
             resource.setResourceTitle(request.resourceTitle());
         }
         if (request.resourceType() != null) {
             resource.setResourceType(request.resourceType());
         }
-        resource.setCatalogNodeId(request.catalogNodeId());
+        if (request.catalogNodeId() != null || request.resourceType() != null) resource.setCatalogNodeId(request.catalogNodeId());
         if (request.fileUrl() != null) {
             resource.setFileUrl(request.fileUrl());
         }
@@ -862,8 +890,8 @@ public class ResourceController {
         if (request.durationSeconds() != null) {
             resource.setDurationSeconds(request.durationSeconds());
         }
-        if (request.knowledgeNodeIds() != null) {
-            resource.setKnowledgeNodeIdsJson(RequestMaps.json(request.knowledgeNodeIds()));
+        if (selected != null) {
+            resource.setKnowledgeNodeIdsJson(RequestMaps.json(selected));
         }
         if (request.downloadEnabled() != null) {
             resource.setDownloadEnabled(request.downloadEnabled());
@@ -891,58 +919,9 @@ public class ResourceController {
     }
 
     private CourseResource findTeacherResource(Long resourceId, Long teacherId) {
-        Set<Long> teacherClassIds = teacherClassIds(teacherId);
-        return courseResourceRepository.findById(resourceId)
-                .filter(resource -> !Boolean.TRUE.equals(resource.getDeleted()))
-                .filter(resource -> isTeacherResource(resource, teacherId, teacherClassIds))
-                .orElseThrow(() -> new BusinessException(404, "资源不存在"));
-    }
-
-    private CourseResource findAuthorizedResource(Long resourceId, Long userId) {
-        Set<Long> accessibleClassIds = accessibleClassIds(userId);
-        return courseResourceRepository.findById(resourceId)
-                .filter(resource -> !Boolean.TRUE.equals(resource.getDeleted()))
-                .filter(resource -> isAccessibleResource(resource, userId, accessibleClassIds))
-                .orElseThrow(() -> new BusinessException(404, "资源不存在"));
-    }
-
-    private boolean isAccessibleResource(CourseResource resource, Long userId, Set<Long> accessibleClassIds) {
-        if (resource.getClassId() != null) {
-            return accessibleClassIds.contains(resource.getClassId());
-        }
-        return userId != null && userId.equals(resource.getUploaderId());
-    }
-
-    private boolean isTeacherResource(CourseResource resource, Long teacherId, Set<Long> teacherClassIds) {
-        if (resource.getClassId() != null) {
-            return teacherClassIds.contains(resource.getClassId());
-        }
-        return teacherId != null && teacherId.equals(resource.getUploaderId());
-    }
-
-    private void ensureTeacherClass(Long classId, Long teacherId) {
-        if (classId == null || !teacherClassIds(teacherId).contains(classId)) {
-            throw new BusinessException(403, "无权操作该教学班");
-        }
-    }
-
-    private Set<Long> teacherClassIds(Long teacherId) {
-        return teachingClassRepository.findByTeacherIdAndDeletedFalse(teacherId).stream()
-                .filter(teachingClass -> !"IMPORTED".equals(teachingClass.getClassType()))
-                .map(com.smartcourse.backend.entity.TeachingClass::getId)
-                .collect(Collectors.toSet());
-    }
-
-    private Set<Long> accessibleClassIds(Long userId) {
-        String userType = userRepository.findByIdAndDeletedFalse(userId)
-                .map(User::getUserType)
-                .orElse("TEACHER");
-        if ("STUDENT".equals(userType) && classStudentRepository != null) {
-            return classStudentRepository.findByStudentIdAndDeletedFalse(userId).stream()
-                    .map(ClassStudent::getClassId)
-                    .collect(Collectors.toSet());
-        }
-        return teacherClassIds(userId);
+        CourseResource resource = findActiveResource(resourceId);
+        scope.ownResource(resource);
+        return resource;
     }
 
     private Long parseUserId(String authorization) {

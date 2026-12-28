@@ -35,7 +35,7 @@ class TeacherStudentControllerTest {
                 classStudentRepository,
                 userRepository,
                 studentProfileRepository,
-                passwordEncoder
+                passwordEncoder, mock(com.smartcourse.backend.service.FoundationDataService.class)
         );
 
         TeachingClass classOne = new TeachingClass();

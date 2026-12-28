@@ -15,6 +15,7 @@ import org.springframework.orm.jpa.vendor.HibernateJpaVendorAdapter;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
 
+@org.springframework.context.annotation.Profile("kingbase & !test")
 @Configuration
 @EnableTransactionManagement
 @EnableJpaRepositories(
@@ -35,6 +36,9 @@ public class KingbaseDataSourceConfig {
 
     @Value("${spring.datasource.kingbase.driver-class-name}")
     private String driverClassName;
+
+    @Value("${smart-course.kingbase.ddl:validate}")
+    private String ddl;
 
     @Bean
     public DataSource kingbaseDataSource() {
@@ -59,7 +63,7 @@ public class KingbaseDataSourceConfig {
 
         java.util.Properties props = new java.util.Properties();
         props.setProperty("hibernate.dialect", "org.hibernate.dialect.PostgreSQLDialect");
-        props.setProperty("hibernate.hbm2ddl.auto", "update");
+        props.setProperty("hibernate.hbm2ddl.auto", ddl);
         props.setProperty("hibernate.format_sql", "true");
         em.setJpaProperties(props);
 

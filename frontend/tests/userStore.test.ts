@@ -89,7 +89,7 @@ describe('useUserStore', () => {
       school: 'NEU',
       studentNo: 's001',
       email: 'alice@example.com',
-      code: '123456',
+      code: '482910',
       password: 'pw',
       confirmPassword: 'pw',
     }
@@ -109,7 +109,7 @@ describe('useUserStore', () => {
       school: 'NEU',
       studentNo: 's001',
       email: 'alice@example.com',
-      code: '123456',
+      code: '482910',
       password: 'pw',
       confirmPassword: 'pw',
     })).resolves.toEqual(data)

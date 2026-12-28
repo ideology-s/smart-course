@@ -7,28 +7,27 @@ import com.smartcourse.backend.common.BusinessException;
 import com.smartcourse.backend.entity.ExamPaper;
 import com.smartcourse.backend.entity.ExamPaperQuestion;
 import com.smartcourse.backend.entity.Question;
-import com.smartcourse.backend.entity.QuestionKnowledge;
 import com.smartcourse.backend.repository.ExamPaperQuestionRepository;
 import com.smartcourse.backend.repository.ExamPaperRepository;
 import com.smartcourse.backend.repository.QuestionKnowledgeRepository;
 import com.smartcourse.backend.repository.QuestionRepository;
 import java.math.BigDecimal;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class AiPaperGenerateService {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final int MAX_CANDIDATE_QUESTIONS = 120;
+    private static final int MAX_CANDIDATE_QUESTIONS = 100;
+    private static final Set<String> TYPES=Set.of("single","multiple","fill","short","coding","judge");
+    private static final Set<String> LEVELS=Set.of("easy","medium","hard");
+    private final Set<String> pending=java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static final String SYSTEM_PROMPT = """
             你是智能组卷助手。请根据教师设置的课程、题型数量、难度比例、知识点范围，
             从候选题库中选择最合适的题目组成一张试卷。
@@ -40,81 +39,81 @@ public class AiPaperGenerateService {
              "questions":[{"questionId":1,"questionScore":5,"reason":"选择理由"}]}
             """;
 
-    private final DifyGatewayService difyGatewayService;
+    @org.springframework.beans.factory.annotation.Autowired private org.springframework.transaction.support.TransactionTemplate transactions;
+    private final AiRouter router;
     private final QuestionRepository questionRepository;
-    private final QuestionKnowledgeRepository questionKnowledgeRepository;
     private final ExamPaperRepository examPaperRepository;
     private final ExamPaperQuestionRepository examPaperQuestionRepository;
-
-    @Value("${dify.base-url:http://localhost/v1}")
-    private String difyBaseUrl;
-
-    @Value("${dify.paper-generate-workflow-key:}")
-    private String difyPaperGenerateWorkflowKey;
+    @org.springframework.beans.factory.annotation.Autowired private KnowledgeBindingService bindings;
+    @org.springframework.beans.factory.annotation.Autowired private PaperKnowledgeService paperKnowledge;
+    @jakarta.persistence.PersistenceContext private jakarta.persistence.EntityManager entityManager;
 
     public AiPaperGenerateService(
-            DifyGatewayService difyGatewayService,
+            AiRouter router,
             QuestionRepository questionRepository,
             QuestionKnowledgeRepository questionKnowledgeRepository,
             ExamPaperRepository examPaperRepository,
             ExamPaperQuestionRepository examPaperQuestionRepository
     ) {
-        this.difyGatewayService = difyGatewayService;
+        this.router = router;
         this.questionRepository = questionRepository;
-        this.questionKnowledgeRepository = questionKnowledgeRepository;
         this.examPaperRepository = examPaperRepository;
         this.examPaperQuestionRepository = examPaperQuestionRepository;
     }
 
-    @Transactional
     public ExamPaper generatePaper(Map<String, Object> request) {
-        if (difyPaperGenerateWorkflowKey == null || difyPaperGenerateWorkflowKey.isBlank()) {
-            throw new BusinessException(500, "AI 组卷工作流未配置");
-        }
+        return generateCoursePaper(request, null, Set.of());
+    }
 
+    public ExamPaper generateCoursePaper(Map<String, Object> request, Long courseId, Set<Long> teacherClasses) {
         Long classId = longValue(request.get("classId"));
         Long createdBy = longValue(request.get("createdBy"));
-        if (classId == null) {
+        if (classId == null && courseId == null) {
             throw new BusinessException(400, "请选择课程");
         }
         if (createdBy == null) {
             throw new BusinessException(400, "缺少创建人信息");
         }
 
-        List<Question> candidates = loadCandidateQuestions(classId, longList(request.get("knowledgeNodeIds")));
-        if (candidates.isEmpty()) {
-            throw new BusinessException(400, "当前课程题库中暂无可用于 AI 组卷的题目");
-        }
+        String operation=createdBy+"/"+AiSuggestions.digest("paper",toJson(new java.util.TreeMap<>(request)),null);
+        if(!pending.add(operation))throw new BusinessException(409,"相同试卷正在生成，请稍候。");
+        try{
+            List<Question> candidates = loadCandidateQuestions(request,classId, longList(request.get("knowledgeNodeIds")), courseId, createdBy, teacherClasses);
+            if (candidates.isEmpty()) {
+                throw new BusinessException(400, "当前课程题库中暂无可用于 AI 组卷的题目");
+            }
 
-        String rawResult = difyGatewayService.runWorkflow(
-                difyBaseUrl,
-                difyPaperGenerateWorkflowKey,
-                Map.of(
-                        "system_prompt", SYSTEM_PROMPT,
-                        "paper_context", buildPaperContext(request, candidates)
-                )
-        );
+            JsonNode result=AiOutput.object(router.generate(AiScene.PAPER,SYSTEM_PROMPT,buildPaperContext(request,candidates)));
+            AiOutput.text(result,"paperTitle",120);
+            if(AiOutput.id(result,"durationMinutes")>1440)throw AiErrors.invalid();
+            List<SelectedQuestion> selectedQuestions=parseSelectedQuestions(result,candidates);
+            validate(request,selectedQuestions,candidates);
+            return transactions.execute(status -> save(request,courseId,classId,createdBy,result,selectedQuestions,teacherClasses));
+        }finally{pending.remove(operation);}
+    }
 
-        JsonNode result = parseJson(rawResult);
-        List<SelectedQuestion> selectedQuestions = parseSelectedQuestions(result, candidates);
-        if (selectedQuestions.isEmpty()) {
-            throw new BusinessException(500, "AI 未返回可用题目，请调整组卷条件后重试");
-        }
-
+    private ExamPaper save(Map<String,Object> request, Long courseId, Long classId, Long createdBy,
+                           JsonNode result,List<SelectedQuestion> selectedQuestions,Set<Long> teacherClasses) {
+        // Lock only for persistence and re-read ownership and current tags after the external call.
+        bindings.lock();
+        entityManager.clear();
+        validate(request,selectedQuestions,loadCandidateQuestions(request,classId,longList(request.get("knowledgeNodeIds")),
+                courseId,createdBy,teacherClasses));
+        var snapshots = paperKnowledge.snapshots(selectedQuestions.stream().map(SelectedQuestion::questionId).toList());
+        var frozen = paperKnowledge.contentSnapshots(snapshots.keySet());
         ExamPaper paper = new ExamPaper();
-        paper.setClassId(classId);
+        paper.setCourseId(courseId);
+        if (courseId == null) paper.setClassId(classId);
         paper.setPaperTitle(text(result.path("paperTitle").asText(null), text(request.get("paperTitle"), "AI 智能组卷")));
         paper.setGenerateType("AI");
-        paper.setDurationMinutes(result.path("durationMinutes").isNumber()
-                ? result.path("durationMinutes").asInt()
-                : intValue(request.get("durationMinutes"), 60));
+        paper.setDurationMinutes(intValue(request.get("durationMinutes"),result.get("durationMinutes").asInt()));
         paper.setCreatedBy(createdBy);
         paper.setTotalScore(selectedQuestions.stream()
                 .map(SelectedQuestion::questionScore)
                 .reduce(BigDecimal.ZERO, BigDecimal::add));
         paper.setRuleJson(toJson(Map.of(
                 "request", request,
-                "aiResult", result
+                "aiResult", Map.of("paperTitle",paper.getPaperTitle(),"questions",selectedQuestions)
         )));
         ExamPaper savedPaper = examPaperRepository.save(paper);
 
@@ -123,6 +122,8 @@ public class AiPaperGenerateService {
             ExamPaperQuestion relation = new ExamPaperQuestion();
             relation.setPaperId(savedPaper.getId());
             relation.setQuestionId(selectedQuestion.questionId());
+            relation.setKnowledgeNodeIdsJson(toJson(snapshots.get(selectedQuestion.questionId())));
+            relation.setQuestionSnapshotJson(frozen.get(selectedQuestion.questionId()));
             relation.setQuestionScore(selectedQuestion.questionScore());
             relation.setSortOrder(sortOrder++);
             examPaperQuestionRepository.save(relation);
@@ -131,19 +132,63 @@ public class AiPaperGenerateService {
         return savedPaper;
     }
 
-    private List<Question> loadCandidateQuestions(Long classId, List<Long> knowledgeNodeIds) {
-        List<Question> questions = new ArrayList<>(questionRepository.findByClassIdAndDeletedFalse(classId));
-        if (!knowledgeNodeIds.isEmpty()) {
-            Set<Long> allowedQuestionIds = new HashSet<>();
-            for (Long nodeId : knowledgeNodeIds) {
-                questionKnowledgeRepository.findByNodeId(nodeId).stream()
-                        .map(QuestionKnowledge::getQuestionId)
-                        .forEach(allowedQuestionIds::add);
+    private List<Question> loadCandidateQuestions(Map<String,Object> request,Long classId, List<Long> knowledgeNodeIds, Long courseId,
+                                                  Long teacherId, Set<Long> teacherClasses) {
+        List<Question> questions = new ArrayList<>(courseId == null
+                ? questionRepository.findByClassIdAndDeletedFalse(classId)
+                : questionRepository.findByCreatedByAndDeletedFalse(teacherId));
+        if (courseId != null) questions.removeIf(q -> !TeachingScope.ownsCourseItem(teacherId, courseId,
+                teacherClasses, q.getCreatedBy(), q.getCourseId(), q.getClassId()));
+        bindings.restrictCandidates(questions, knowledgeNodeIds);
+        var rules=MAPPER.valueToTree(request);
+        if(rules.hasNonNull("durationMinutes")&&(!rules.get("durationMinutes").isIntegralNumber()
+            ||!rules.get("durationMinutes").canConvertToInt()||rules.get("durationMinutes").asInt()<1
+            ||rules.get("durationMinutes").asInt()>1440))throw badRules();
+        if(rules.hasNonNull("totalScore")&&(!rules.get("totalScore").isNumber()
+            ||!PaperSelection.validPoints(rules.get("totalScore").decimalValue())))throw badRules();
+        questions.sort(java.util.Comparator.comparing(Question::getId));
+        var ratios=rules.path("difficultyRatios");
+        if(!ratios.isMissingNode()){
+            if(!ratios.isObject())throw badRules();
+            BigDecimal sum=BigDecimal.ZERO;
+            var entries=ratios.fields();
+            while(entries.hasNext()){
+                var e=entries.next();
+                if(!LEVELS.contains(e.getKey())||!e.getValue().isNumber()||e.getValue().decimalValue().signum()<0)throw badRules();
+                sum=sum.add(e.getValue().decimalValue());
             }
-            questions.removeIf(question -> !allowedQuestionIds.contains(question.getId()));
+            if(sum.compareTo(BigDecimal.ONE)!=0)throw badRules();
+            questions.removeIf(q->ratios.path(q.getDifficulty().toLowerCase(java.util.Locale.ROOT)).asDouble()==0);
         }
-        questions.sort((left, right) -> Long.compare(left.getId(), right.getId()));
-        return questions.stream().limit(MAX_CANDIDATE_QUESTIONS).toList();
+        var counts=rules.path("questionTypeCounts");
+        if(counts.isMissingNode())return questions.stream().limit(MAX_CANDIDATE_QUESTIONS).toList();
+        if(!counts.isObject())throw badRules();
+        int needed=0;
+        var entries=counts.fields();
+        var selected=new LinkedHashSet<Question>();
+        while(entries.hasNext()){
+            var entry=entries.next();
+            var quota=entry.getValue();
+            if(!TYPES.contains(entry.getKey())||!quota.isIntegralNumber()||!quota.canConvertToInt()
+                ||quota.asInt()<0||quota.asInt()>MAX_CANDIDATE_QUESTIONS)throw badRules();
+            needed+=quota.asInt();
+            var matching=questions.stream().filter(q->entry.getKey().equalsIgnoreCase(q.getQuestionType()))
+                    .limit(quota.asInt()).toList();
+            if(matching.size()!=quota.asInt())throw new BusinessException(400,"当前题型或知识点范围内可用题目不足，请调整组卷条件。");
+            selected.addAll(matching);
+        }
+        if(needed<1||needed>MAX_CANDIDATE_QUESTIONS)throw badRules();
+        // Reserve room for every requested type before adding alternative candidates.
+        int cap=Math.min(MAX_CANDIDATE_QUESTIONS,Math.max(needed*3,12));
+        for(var q:questions){
+            if(selected.size()>=cap)break;
+            if(counts.path(q.getQuestionType().toLowerCase(java.util.Locale.ROOT)).asInt()>0)selected.add(q);
+        }
+        return List.copyOf(selected);
+    }
+
+    private static BusinessException badRules(){
+        return new BusinessException(400,"请检查试卷时长、题型数量、总分与难度比例，最多选择 100 题。");
     }
 
     private String buildPaperContext(Map<String, Object> request, List<Question> candidates) {
@@ -155,14 +200,14 @@ public class AiPaperGenerateService {
                     item.put("difficulty", question.getDifficulty());
                     item.put("score", question.getScore());
                     item.put("stem", trim(question.getStem(), 240));
-                    item.put("analysis", trim(question.getAnalysis(), 120));
+                    item.put("knowledgeNodeIds",question.getValidKnowledgeNodeIds());
                     return item;
                 })
                 .toList();
 
         Map<String, Object> context = new LinkedHashMap<>();
         context.put("paperTitle", request.get("paperTitle"));
-        context.put("classId", request.get("classId"));
+
         context.put("durationMinutes", request.get("durationMinutes"));
         context.put("totalScore", request.get("totalScore"));
         context.put("questionTypeCounts", request.get("questionTypeCounts"));
@@ -172,7 +217,7 @@ public class AiPaperGenerateService {
         return toJson(context);
     }
 
-    private List<SelectedQuestion> parseSelectedQuestions(JsonNode result, List<Question> candidates) {
+    static List<SelectedQuestion> parseSelectedQuestions(JsonNode result, List<Question> candidates) {
         Map<Long, Question> candidateById = new LinkedHashMap<>();
         for (Question candidate : candidates) {
             candidateById.put(candidate.getId(), candidate);
@@ -186,38 +231,48 @@ public class AiPaperGenerateService {
         }
 
         for (JsonNode node : questions) {
-            Long questionId = node.path("questionId").canConvertToLong() ? node.path("questionId").asLong() : null;
-            if (questionId == null || seenIds.contains(questionId) || !candidateById.containsKey(questionId)) {
-                continue;
-            }
-            Question candidate = candidateById.get(questionId);
-            BigDecimal score = node.path("questionScore").isNumber()
-                    ? node.path("questionScore").decimalValue()
-                    : candidate.getScore();
-            if (score == null || score.compareTo(BigDecimal.ZERO) <= 0) {
-                score = BigDecimal.valueOf(5);
-            }
-            selected.add(new SelectedQuestion(questionId, score));
-            seenIds.add(questionId);
+            long questionId=AiOutput.id(node,"questionId");
+            if(!seenIds.add(questionId)||!candidateById.containsKey(questionId))throw AiErrors.invalid();
+            var score=AiOutput.score(node,"questionScore",BigDecimal.valueOf(1000));
+            if(score.signum()<=0)throw AiErrors.invalid();
+            selected.add(new SelectedQuestion(questionId,score));
         }
         return selected;
     }
 
-    private JsonNode parseJson(String raw) {
-        String content = raw == null ? "" : raw.trim();
-        if (content.startsWith("```")) {
-            content = content.replaceFirst("^```(?:json)?", "").replaceFirst("```$", "").trim();
+    static void validate(Map<String,Object> request,List<SelectedQuestion> selected,List<Question> candidates){
+        var ids=selected.stream().map(SelectedQuestion::questionId).toList();
+        var actual=candidates.stream().filter(q->ids.contains(q.getId())).toList();
+        if(actual.isEmpty()||actual.size()!=selected.size())throw AiErrors.invalid();
+        var total=selected.stream().map(SelectedQuestion::questionScore).reduce(BigDecimal.ZERO,BigDecimal::add);
+        var rules=MAPPER.valueToTree(request);
+        if(!PaperSelection.validPoints(total))throw AiErrors.invalid();
+        if(rules.hasNonNull("totalScore")&&total.compareTo(AiOutput.score(rules,"totalScore",BigDecimal.valueOf(10000)))!=0)
+            throw AiErrors.invalid();
+        if(rules.hasNonNull("questionTypeCounts")){
+            var counts=rules.get("questionTypeCounts");
+            int n=0;
+            for(String key:TYPES){
+                int expected=counts.path(key).asInt(0);
+                if(expected!=actual.stream().filter(q->key.equalsIgnoreCase(q.getQuestionType())).count())throw AiErrors.invalid();
+                n+=expected;
+            }
+            if(n!=actual.size())throw AiErrors.invalid();
         }
-        int start = content.indexOf('{');
-        int end = content.lastIndexOf('}');
-        if (start >= 0 && end > start) {
-            content = content.substring(start, end + 1);
+        if(rules.hasNonNull("difficultyRatios")){
+            var ratios=rules.get("difficultyRatios");double sum=0;
+            for(String key:LEVELS){
+                double portion=ratios.path(key).asDouble(0);
+                long number=actual.stream().filter(q->key.equalsIgnoreCase(q.getDifficulty())).count();
+                if(portion<0||Math.abs(number-portion*actual.size())>=0.99999999)throw AiErrors.invalid();
+                sum+=portion;
+            }
+            if(Math.abs(sum-1)>0.000001)throw AiErrors.invalid();
         }
-        try {
-            return MAPPER.readTree(content);
-        } catch (JsonProcessingException exception) {
-            throw new BusinessException(500, "AI 组卷返回内容不是合法 JSON");
-        }
+        var tags=new LinkedHashSet<Long>();
+        for(var q:actual)if(q.getValidKnowledgeNodeIds()!=null)tags.addAll(q.getValidKnowledgeNodeIds());
+        for(var node:rules.path("knowledgeNodeIds"))
+            if(!node.isIntegralNumber()||!tags.contains(node.asLong()))throw AiErrors.invalid();
     }
 
     private static String toJson(Object value) {
@@ -266,6 +321,6 @@ public class AiPaperGenerateService {
                 .toList();
     }
 
-    private record SelectedQuestion(Long questionId, BigDecimal questionScore) {
+    record SelectedQuestion(Long questionId, BigDecimal questionScore) {
     }
 }

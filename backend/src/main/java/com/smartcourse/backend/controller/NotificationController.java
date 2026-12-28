@@ -24,6 +24,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/notifications")
 public class NotificationController {
+    @org.springframework.beans.factory.annotation.Autowired private com.smartcourse.backend.service.ClassAccess access;
 
     private final NotificationRepository notificationRepository;
 
@@ -85,6 +86,7 @@ public class NotificationController {
     @PutMapping("/{notificationId}/read")
     public ApiResponse<Void> markAsRead(@PathVariable Long notificationId) {
         Notification notification = notificationRepository.findById(notificationId)
+                .filter(item -> access.userId().equals(item.getUserId()))
                 .orElseThrow(() -> new BusinessException(404, "通知不存在"));
         notification.setIsRead(true);
         notification.setUpdatedAt(LocalDateTime.now());

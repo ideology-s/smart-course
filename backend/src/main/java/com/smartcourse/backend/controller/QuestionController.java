@@ -13,8 +13,10 @@ import com.smartcourse.backend.entity.ExamPaper;
 import com.smartcourse.backend.entity.ExamPaperQuestion;
 import com.smartcourse.backend.entity.LearningTask;
 import com.smartcourse.backend.entity.Question;
-import com.smartcourse.backend.entity.QuestionKnowledge;
-import com.smartcourse.backend.entity.TeachingClass;
+import com.smartcourse.backend.service.KnowledgeBindingService;
+import com.smartcourse.backend.service.QuestionRules;
+import com.smartcourse.backend.service.TeachingScope;
+import java.util.HashMap;
 import com.smartcourse.backend.repository.ExamAttemptRepository;
 import com.smartcourse.backend.repository.ExamPaperQuestionRepository;
 import com.smartcourse.backend.repository.ExamPaperRepository;
@@ -45,14 +47,21 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api")
 public class QuestionController {
+    @Autowired private com.smartcourse.backend.service.ClassAccess access;
+    @Autowired private com.smartcourse.backend.service.PythonCourseService course;
+    @Autowired private com.smartcourse.backend.service.TeachingScope scope;
 
     private final QuestionRepository questionRepository;
-    private final QuestionKnowledgeRepository questionKnowledgeRepository;
+    @Autowired private KnowledgeBindingService bindings;
     private final ExamPaperRepository examPaperRepository;
     private final ExamPaperQuestionRepository examPaperQuestionRepository;
     private final ExamAttemptRepository examAttemptRepository;
     private final LearningTaskRepository learningTaskRepository;
     private final TeachingClassRepository teachingClassRepository;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.smartcourse.backend.service.GradingDesk gradingDesk;
+    @org.springframework.beans.factory.annotation.Value("${ai.grading.legacy-dify:false}")
+    private boolean legacyDify;
     private final AiExamGradingService aiExamGradingService;
 
     @Autowired
@@ -67,7 +76,6 @@ public class QuestionController {
             AiExamGradingService aiExamGradingService
     ) {
         this.questionRepository = questionRepository;
-        this.questionKnowledgeRepository = questionKnowledgeRepository;
         this.examPaperRepository = examPaperRepository;
         this.examPaperQuestionRepository = examPaperQuestionRepository;
         this.examAttemptRepository = examAttemptRepository;
@@ -127,15 +135,22 @@ public class QuestionController {
         return deleteQuestion("Bearer user-0", questionId);
     }
 
+    @org.springframework.transaction.annotation.Transactional
     @PostMapping("/questions")
     public ApiResponse<Question> createQuestion(
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestBody CreateQuestionRequest request
     ) {
         Long teacherId = parseUserId(authorization);
+        bindings.lock();
         ensureTeacherClass(request.classId(), teacherId);
         Question question = new Question();
-        question.setClassId(request.classId());
+        if (teachingClassRepository != null) {
+            access.chapter(request.catalogNodeId());
+            question.setCourseId(course.courseId());
+        } else {
+            question.setClassId(request.classId());
+        }
         question.setCatalogNodeId(request.catalogNodeId());
         question.setQuestionType(request.questionType());
         question.setStem(request.stem());
@@ -148,21 +163,21 @@ public class QuestionController {
         question.setJudgeConfigJson(request.testCases());
         question.setStatus("PUBLISHED");
         question.setCreatedBy(teacherId);
+        QuestionRules.prepare(question);
         Question saved = questionRepository.save(question);
 
-        if (request.knowledgeNodeIds() != null) {
-            for (Long id : request.knowledgeNodeIds()) {
-                QuestionKnowledge relation = new QuestionKnowledge();
-                relation.setQuestionId(saved.getId());
-                relation.setNodeId(id);
-                relation.setRelevance(BigDecimal.ONE);
-                relation.setCreatedAt(LocalDateTime.now());
-                questionKnowledgeRepository.save(relation);
-            }
-        }
+        bindings.saveQuestion(saved, request.knowledgeNodeIds(), true);
         return ApiResponse.success(saved);
     }
 
+    public ApiResponse<PageResult<Map<String, Object>>> listQuestions(
+            String authorization, Integer page, Integer pageSize, Long classId, String questionType, String difficulty
+    ) {
+        return listQuestions(authorization, page, pageSize, classId, questionType, difficulty,
+                null, null, null, "any", false);
+    }
+
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
     @GetMapping("/questions")
     public ApiResponse<PageResult<Map<String, Object>>> listQuestions(
             @RequestHeader(value = "Authorization", required = false) String authorization,
@@ -170,26 +185,75 @@ public class QuestionController {
             @RequestParam(defaultValue = "10") Integer pageSize,
             @RequestParam(required = false) Long classId,
             @RequestParam(required = false) String questionType,
-            @RequestParam(required = false) String difficulty
+            @RequestParam(required = false) String difficulty,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) Long catalogNodeId,
+            @RequestParam(required = false) List<Long> knowledgeNodeIds,
+            @RequestParam(defaultValue = "any") String match,
+            @RequestParam(defaultValue = "false") boolean unlinked
     ) {
         Long teacherId = parseUserId(authorization);
+        ensureTeacherClass(classId, teacherId);
         Set<Long> teacherClassIds = teacherClassIds(teacherId);
-        List<Map<String, Object>> records = questionRepository.findAll().stream()
+        Long courseId = course.courseId();
+        if (page < 1 || pageSize < 1 || !("all".equalsIgnoreCase(match) || "any".equalsIgnoreCase(match))) {
+            throw new BusinessException(400, "分页或知识点匹配方式无效。");
+        }
+        String term = keyword == null ? "" : keyword.trim().toLowerCase(java.util.Locale.ROOT);
+        // Web workspaces load their catalogue in pages. Bind tags and usage for this page only.
+        if (teachingClassRepository != null && classId == null && catalogNodeId == null && term.isBlank()
+                && (questionType == null || questionType.isBlank()) && (difficulty == null || difficulty.isBlank())
+                && (knowledgeNodeIds == null || knowledgeNodeIds.isEmpty()) && !unlinked) {
+            var result = questionRepository.pageForTeacher(teacherId, courseId, teacherClassIds,
+                    org.springframework.data.domain.PageRequest.of(page - 1, pageSize));
+            List<Question> rows = result.getContent().stream()
+                    .filter(q -> isTeacherQuestion(q, teacherId, courseId, teacherClassIds)).toList();
+            bindings.displayQuestions(rows);
+            return questionPage(page, pageSize, rows, teacherClassIds, result.getTotalElements());
+        }
+        List<Question> candidates = ownedQuestions(teacherId).stream()
                 .filter(q -> !Boolean.TRUE.equals(q.getDeleted()))
-                .filter(q -> isTeacherQuestion(q, teacherId, teacherClassIds))
-                .filter(q -> classId == null || classId.equals(q.getClassId()))
+                .filter(q -> isTeacherQuestion(q, teacherId, courseId, teacherClassIds))
+                .filter(q -> classId == null || q.getClassId() == null || classId.equals(q.getClassId()))
                 .filter(q -> questionType == null || questionType.isBlank() || questionType.equalsIgnoreCase(q.getQuestionType()))
                 .filter(q -> difficulty == null || difficulty.isBlank() || difficulty.equalsIgnoreCase(q.getDifficulty()))
                 .sorted((a, b) -> Long.compare(b.getId(), a.getId()))
-                .map(this::toQuestionListItem)
+                .filter(q -> term.isBlank() || q.getStem() != null && q.getStem().toLowerCase(java.util.Locale.ROOT).contains(term))
                 .toList();
-        return ApiResponse.success(new PageResult<>(records, page, pageSize, (long) records.size()));
+        var directory = bindings.directory();
+        var linked = bindings.questionNodes(candidates.stream().map(Question::getId).toList());
+        candidates.forEach(q -> directory.display(q, linked.getOrDefault(q.getId(), List.of())));
+        List<Question> filtered = candidates.stream()
+                .filter(q -> catalogNodeId == null || catalogNodeId.equals(q.getCatalogNodeId())
+                        || q.getKnowledgeNodeIds().stream().map(directory.byId()::get)
+                        .anyMatch(node -> node != null && catalogNodeId.equals(node.getCatalogNodeId())))
+                .filter(q -> !unlinked || q.getValidKnowledgeNodeIds().isEmpty())
+                .filter(q -> knowledgeNodeIds == null || ("all".equalsIgnoreCase(match)
+                        ? q.getKnowledgeNodeIds().containsAll(knowledgeNodeIds)
+                        : KnowledgeBindingService.matches(q.getKnowledgeNodeIds(), knowledgeNodeIds)))
+                .toList();
+        List<Question> slice = filtered.stream().skip((long) (page - 1) * pageSize).limit(pageSize).toList();
+        return questionPage(page, pageSize, slice, teacherClassIds, filtered.size());
     }
 
-    private Map<String, Object> toQuestionListItem(Question question) {
+    private ApiResponse<PageResult<Map<String, Object>>> questionPage(int page, int pageSize, List<Question> slice,
+                                                                     Set<Long> teacherClassIds, long total) {
+        var stats = questionStats(slice, teacherClassIds);
+        List<Map<String, Object>> records = slice.stream().map(q -> toQuestionListItem(q, stats.get(q.getId()))).toList();
+        return ApiResponse.success(new PageResult<>(records, page, pageSize, total));
+    }
+
+    private Map<String, Object> toQuestionListItem(Question question, QuestionStats stats) {
         LinkedHashMap<String, Object> item = new LinkedHashMap<>();
         item.put("id", question.getId());
+        item.put("bankCode", question.getBankCode());
+        item.put("paperCount", stats.papers);
         item.put("classId", question.getClassId());
+        item.put("courseId", question.getCourseId());
+        item.put("knowledgeNodeIds", question.getKnowledgeNodeIds());
+        item.put("knowledgeNodeNames", question.getKnowledgeNodeNames());
+        item.put("validKnowledgeNodeIds", question.getValidKnowledgeNodeIds());
+        item.put("invalidKnowledgeNodeIds", question.getInvalidKnowledgeNodeIds());
         item.put("catalogNodeId", question.getCatalogNodeId());
         item.put("questionType", question.getQuestionType());
         item.put("stem", question.getStem());
@@ -204,25 +268,56 @@ public class QuestionController {
         item.put("createdBy", question.getCreatedBy());
         item.put("createdAt", question.getCreatedAt());
         item.put("updatedAt", question.getUpdatedAt());
-        item.put("usageCount", calculateQuestionUsageCount(question.getId()));
-        item.put("successRate", calculateQuestionSuccessRate(question.getId()));
+        item.put("usageCount", stats.taskIds.size());
+        item.put("answeredCount", stats.answered);
+        if (stats.answered > 0) item.put("successRate", Math.round(stats.correct * 100f / stats.answered));
         return item;
     }
 
-    private int calculateQuestionUsageCount(Long questionId) {
-        if (questionId == null) {
-            return 0;
-        }
-        int count = 0;
-        for (ExamPaperQuestion relation : examPaperQuestionRepository.findByQuestionId(questionId)) {
-            if (relation.getPaperId() == null) {
-                continue;
+    private static final class QuestionStats {
+        final Set<Long> taskIds = new java.util.HashSet<>();
+        int papers;
+        int answered;
+        int correct;
+    }
+
+    private Map<Long, QuestionStats> questionStats(List<Question> questions, Set<Long> classes) {
+        Map<Long, QuestionStats> stats = new HashMap<>();
+        questions.forEach(q -> stats.put(q.getId(), new QuestionStats()));
+        if (stats.isEmpty()) return stats;
+        var byPaper = examPaperQuestionRepository.findByQuestionIdIn(stats.keySet()).stream()
+                .collect(Collectors.groupingBy(ExamPaperQuestion::getPaperId));
+        if (byPaper.isEmpty()) return stats;
+        if (teachingClassRepository != null) {
+            Long teacher = access.teacherId();
+            Long cid = course.courseId();
+            for (var paper : examPaperRepository.findAllById(byPaper.keySet())) {
+                if (Boolean.TRUE.equals(paper.getDeleted()) || !TeachingScope.ownsCourseItem(teacher,cid,classes,
+                        paper.getCreatedBy(),paper.getCourseId(),paper.getClassId())) continue;
+                byPaper.get(paper.getId()).stream().map(ExamPaperQuestion::getQuestionId).distinct()
+                        .forEach(id -> stats.get(id).papers++);
             }
-            count += (int) learningTaskRepository.findByPaperIdAndDeletedFalse(relation.getPaperId()).stream()
-                    .filter(this::isPublishedTask)
-                    .count();
         }
-        return count;
+        if (classes.isEmpty()) return stats;
+        Map<Long, Long> taskPapers = new HashMap<>();
+        for (var task : learningTaskRepository.findByPaperIdInAndDeletedFalse(byPaper.keySet())) {
+            if (!classes.contains(task.getClassId()) || !isPublishedTask(task)) continue;
+            taskPapers.put(task.getId(), task.getPaperId());
+            for (var item : byPaper.get(task.getPaperId())) stats.get(item.getQuestionId()).taskIds.add(task.getId());
+        }
+        if (taskPapers.isEmpty()) return stats;
+        for (var attempt : examAttemptRepository.findByTaskIdIn(taskPapers.keySet())) {
+            if (attempt.getAnswerJson() == null || !attempt.getPaperId().equals(taskPapers.get(attempt.getTaskId()))) continue;
+            for (var answer : parseAttemptAnswerItems(attempt.getAnswerJson())) {
+                QuestionStats row = stats.get(longValue(answer.get("questionId")));
+                if (row == null || !row.taskIds.contains(attempt.getTaskId())) continue;
+                Boolean correct = recordedResult(answer);
+                if (correct == null) continue;
+                row.answered++;
+                if (correct) row.correct++;
+            }
+        }
+        return stats;
     }
 
     private boolean isPublishedTask(LearningTask task) {
@@ -231,30 +326,6 @@ public class QuestionController {
         }
         String status = task.getStatus();
         return status != null && !status.isBlank() && !"DRAFT".equalsIgnoreCase(status);
-    }
-
-    private int calculateQuestionSuccessRate(Long questionId) {
-        if (questionId == null) {
-            return 0;
-        }
-        int answered = 0;
-        int correct = 0;
-        for (ExamAttempt attempt : examAttemptRepository.findAll()) {
-            if (attempt.getAnswerJson() == null || attempt.getAnswerJson().isBlank()) {
-                continue;
-            }
-            for (Map<String, Object> answer : parseAttemptAnswerItems(attempt.getAnswerJson())) {
-                Long answerQuestionId = longValue(answer.get("questionId"));
-                if (!questionId.equals(answerQuestionId)) {
-                    continue;
-                }
-                answered++;
-                if (isAnswerCorrect(answer)) {
-                    correct++;
-                }
-            }
-        }
-        return answered == 0 ? 0 : Math.round(correct * 100f / answered);
     }
 
     @SuppressWarnings("unchecked")
@@ -272,14 +343,15 @@ public class QuestionController {
         return List.of();
     }
 
-    private boolean isAnswerCorrect(Map<String, Object> answer) {
+    private Boolean recordedResult(Map<String, Object> answer) {
         Object correct = answer.get("correct");
         if (correct instanceof Boolean value) {
             return value;
         }
         BigDecimal score = decimalValue(answer.get("score"));
         BigDecimal maxScore = decimalValue(answer.get("maxScore"));
-        return score != null && maxScore != null && maxScore.compareTo(BigDecimal.ZERO) > 0 && score.compareTo(maxScore) >= 0;
+        if (score == null || maxScore == null || maxScore.signum() <= 0) return null;
+        return score.compareTo(maxScore) >= 0;
     }
 
     private Long longValue(Object value) {
@@ -311,58 +383,42 @@ public class QuestionController {
         return null;
     }
 
+    @org.springframework.transaction.annotation.Transactional
     @PostMapping("/exam-papers/generate")
     public ApiResponse<ExamPaper> generatePaper(
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestBody GeneratePaperRequest request
     ) {
         Long teacherId = parseUserId(authorization);
+        bindings.lock();
         ensureTeacherClass(request.classId(), teacherId);
         Set<Long> teacherClassIds = teacherClassIds(teacherId);
-        List<Question> questions = questionRepository.findAll().stream()
+        Long courseId = course.courseId();
+        List<Question> questions = ownedQuestions(teacherId).stream()
                 .filter(question -> !Boolean.TRUE.equals(question.getDeleted()))
-                .filter(question -> isTeacherQuestion(question, teacherId, teacherClassIds))
-                .filter(question -> request.classId() == null || request.classId().equals(question.getClassId()))
+                .filter(question -> isTeacherQuestion(question, teacherId, courseId, teacherClassIds))
+                .filter(question -> request.classId() == null || question.getClassId() == null
+                        || request.classId().equals(question.getClassId()))
                 .collect(Collectors.toCollection(ArrayList::new));
-        if (questions.isEmpty()) {
-            throw new BusinessException(5003, "满足条件的题目不足");
-        }
-
-        ExamPaper paper = new ExamPaper();
-        paper.setClassId(request.classId());
-        paper.setPaperTitle(request.paperTitle());
-        paper.setGenerateType(request.generateType());
-        paper.setTotalScore(request.totalScore());
-        paper.setDurationMinutes(request.durationMinutes());
-        LinkedHashMap<String, Object> rule = new LinkedHashMap<>();
-        if (request.singleCount() != null) rule.put("singleCount", request.singleCount());
-        if (request.multipleCount() != null) rule.put("multipleCount", request.multipleCount());
-        if (request.fillCount() != null) rule.put("fillCount", request.fillCount());
-        if (request.shortCount() != null) rule.put("shortCount", request.shortCount());
-        if (request.codingCount() != null) rule.put("codingCount", request.codingCount());
-        if (request.knowledgeNodeIds() != null) rule.put("knowledgeNodeIds", request.knowledgeNodeIds());
-        if (request.easyRatio() != null) rule.put("easyRatio", request.easyRatio());
-        if (request.mediumRatio() != null) rule.put("mediumRatio", request.mediumRatio());
-        if (request.hardRatio() != null) rule.put("hardRatio", request.hardRatio());
-        paper.setRuleJson(RequestMaps.json(rule));
-        paper.setCreatedBy(teacherId);
-        ExamPaper savedPaper = examPaperRepository.save(paper);
-
-        int sort = 1;
-        for (Question question : questions.subList(0, Math.min(questions.size(), 10))) {
-            ExamPaperQuestion paperQuestion = new ExamPaperQuestion();
-            paperQuestion.setPaperId(savedPaper.getId());
-            paperQuestion.setQuestionId(question.getId());
-            paperQuestion.setQuestionScore(question.getScore());
-            paperQuestion.setSortOrder(sort++);
-            examPaperQuestionRepository.save(paperQuestion);
-        }
-        return ApiResponse.success(savedPaper);
+        bindings.restrictCandidates(questions, request.knowledgeNodeIds());
+        return ApiResponse.success(com.smartcourse.backend.service.PaperGenerationService.legacy(
+                request, questions, teacherId, teachingClassRepository == null ? null : courseId,
+                examPaperRepository, examPaperQuestionRepository));
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.smartcourse.backend.service.ExamSessionService examSessions;
+
     @PostMapping("/exam-papers/{paperId}/attempts")
-    public ApiResponse<ExamAttempt> submitExam(@PathVariable Long paperId, @RequestBody SubmitExamRequest request) {
+    public ApiResponse<ExamAttempt> submitStudentExam(@PathVariable Long paperId, @RequestBody SubmitExamRequest request) {
+        ExamAttempt attempt = examSessions.submitLegacy(paperId, request);
+        return ApiResponse.success(TaskController.studentAttempt(attempt, scope.read(request.taskId())));
+    }
+
+    // Compatibility for package-local callers. HTTP submissions always use the versioned session above.
+    ApiResponse<ExamAttempt> submitExam(Long paperId, SubmitExamRequest request) {
         examPaperRepository.findById(paperId)
+                .filter(p -> !Boolean.TRUE.equals(p.getDeleted()) && !"DRAFT".equals(p.getGenerateType()))
                 .orElseThrow(() -> new BusinessException(404, "数据不存在"));
         Long taskId = request.taskId();
         Long studentId = request.studentId();
@@ -371,9 +427,10 @@ public class QuestionController {
                     throw new BusinessException(5004, "测验已提交");
                 });
 
-        BigDecimal objectiveScore = gradeObjectiveAnswers(paperId, request.answers());
         List<Map<String, Object>> answerResults = buildAnswerResults(paperId, request.answers());
 
+        BigDecimal objectiveScore = answerResults.stream().map(row -> (BigDecimal)row.get("score"))
+                .filter(java.util.Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add);
         ExamAttempt attempt = new ExamAttempt();
         attempt.setPaperId(paperId);
         attempt.setTaskId(taskId);
@@ -392,38 +449,37 @@ public class QuestionController {
     }
 
     @PutMapping("/exam-attempts/{attemptId}/grade")
-    public ApiResponse<ExamAttempt> gradeExamAttempt(@PathVariable Long attemptId, @RequestBody Map<String, Object> body) {
-        ExamAttempt attempt = examAttemptRepository.findById(attemptId)
-                .orElseThrow(() -> new BusinessException(4003, "提交记录不存在"));
-        BigDecimal objectiveScore = RequestMaps.decimal(body, "objectiveScore");
-        BigDecimal subjectiveScore = RequestMaps.decimal(body, "subjectiveScore");
-        BigDecimal totalScore = RequestMaps.decimal(body, "totalScore");
-        if (objectiveScore != null) {
-            attempt.setObjectiveScore(objectiveScore);
-        }
-        if (subjectiveScore != null) {
-            attempt.setSubjectiveScore(subjectiveScore);
-        }
-        if (totalScore != null) {
-            attempt.setTotalScore(totalScore);
-        } else {
-            BigDecimal objective = attempt.getObjectiveScore() == null ? BigDecimal.ZERO : attempt.getObjectiveScore();
-            BigDecimal subjective = attempt.getSubjectiveScore() == null ? BigDecimal.ZERO : attempt.getSubjectiveScore();
-            attempt.setTotalScore(objective.add(subjective));
-        }
-        Object answers = body.get("answers");
-        if (answers != null) {
-            attempt.setAnswerJson(RequestMaps.json(answers));
-        }
-        attempt.setStatus("GRADED");
-        ExamAttempt saved = examAttemptRepository.save(attempt);
-        updateExamTaskReviewStatus(saved.getTaskId());
-        return ApiResponse.success(saved);
+    public ApiResponse<ExamAttempt> gradeExamAttempt(@PathVariable Long attemptId,
+            @RequestBody com.smartcourse.backend.service.ExamMarking.Grade body) {
+        return ApiResponse.success(examSessions.grade(attemptId,body));
+    }
+
+    @org.springframework.web.bind.annotation.GetMapping("/exam-attempts/{attemptId}/ai-grade")
+    public ApiResponse<Map<String,Object>> savedAiGradeExamAttempt(@PathVariable Long attemptId){
+        return aiGradeExamAttempt(attemptId);
     }
 
     @PostMapping("/exam-attempts/{attemptId}/ai-grade")
     public ApiResponse<Map<String, Object>> aiGradeExamAttempt(@PathVariable Long attemptId) {
+        requireReviewAccess(examAttemptRepository.findById(attemptId)
+                .orElseThrow(() -> new BusinessException(404, "答卷不存在")));
+        if(gradingDesk!=null&&(!legacyDify||!gradingDesk.usesDify(true))){
+            var web=(org.springframework.web.context.request.ServletRequestAttributes)
+                    org.springframework.web.context.request.RequestContextHolder.currentRequestAttributes();
+            var req=web.getRequest();
+            return ApiResponse.success(gradingDesk.advice(examAttemptRepository.taskForAttempt(attemptId).orElseThrow(com.smartcourse.backend.service.ClassAccess::denied),attemptId,
+                    !"POST".equals(req.getMethod()),"true".equals(req.getParameter("regenerate"))));
+        }
         return ApiResponse.success(aiExamGradingService.generateSuggestions(attemptId));
+    }
+
+    private void requireReviewAccess(ExamAttempt attempt) {
+        var task = scope.manage(attempt.getTaskId());
+        access.studentIn(task.getClassId(), attempt.getStudentId());
+        if (attempt.getSubmittedAt() == null) throw new BusinessException(409, "尚未交卷，不能批改");
+        if (!"EXAM".equals(task.getTaskType()) || !attempt.getPaperId().equals(task.getPaperId())) {
+            throw new BusinessException(409, "答卷与当前任务不匹配");
+        }
     }
 
     private void updateExamTaskReviewStatus(Long taskId) {
@@ -458,8 +514,8 @@ public class QuestionController {
             }
             String type = question.getQuestionType();
             String studentAnswer = rawAnswerMap.getOrDefault(question.getId(), "");
-            boolean objective = "SINGLE".equalsIgnoreCase(type) || "MULTIPLE".equalsIgnoreCase(type) || "FILL".equalsIgnoreCase(type);
-            boolean correct = objective && !studentAnswer.isBlank() && isObjectiveAnswerCorrect(type, question.getAnswerJson(), normalize(studentAnswer));
+            boolean objective = "SINGLE".equalsIgnoreCase(type) || "MULTIPLE".equalsIgnoreCase(type) || "FILL".equalsIgnoreCase(type) || "JUDGE".equalsIgnoreCase(type);
+            boolean correct = objective && !studentAnswer.isBlank() && com.smartcourse.backend.service.ExamMarking.correct(type, question.getAnswerJson(), studentAnswer);
             BigDecimal maxScore = paperQuestion.getQuestionScore() == null ? BigDecimal.ZERO : paperQuestion.getQuestionScore();
 
             LinkedHashMap<String, Object> item = new LinkedHashMap<>();
@@ -476,124 +532,7 @@ public class QuestionController {
         return results;
     }
 
-    private BigDecimal calculatePaperTotalScore(Long paperId) {
-        if (paperId == null) {
-            return BigDecimal.ZERO;
-        }
-        return examPaperQuestionRepository.findByPaperIdOrderBySortOrderAsc(paperId).stream()
-                .map(ExamPaperQuestion::getQuestionScore)
-                .filter(score -> score != null)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-    }
-
-    private BigDecimal gradeObjectiveAnswers(Long paperId, List<com.smartcourse.backend.dto.ApiRequests.ExamAnswer> answers) {
-        if (answers == null || answers.isEmpty()) {
-            return BigDecimal.ZERO;
-        }
-        java.util.Map<Long, String> studentAnswerMap = new java.util.HashMap<>();
-        for (com.smartcourse.backend.dto.ApiRequests.ExamAnswer answer : answers) {
-            studentAnswerMap.put(answer.questionId(), normalize(answer.answer()));
-        }
-
-        List<ExamPaperQuestion> paperQuestions = examPaperQuestionRepository.findByPaperIdOrderBySortOrderAsc(paperId);
-        BigDecimal total = BigDecimal.ZERO;
-        for (ExamPaperQuestion paperQuestion : paperQuestions) {
-            Question question = questionRepository.findById(paperQuestion.getQuestionId()).orElse(null);
-            if (question == null) {
-                continue;
-            }
-            String type = question.getQuestionType();
-            if (!"SINGLE".equalsIgnoreCase(type) && !"MULTIPLE".equalsIgnoreCase(type) && !"FILL".equalsIgnoreCase(type)) {
-                continue;
-            }
-            String studentAnswer = studentAnswerMap.getOrDefault(question.getId(), "");
-            if (studentAnswer.isEmpty()) {
-                continue;
-            }
-            if (isObjectiveAnswerCorrect(type, question.getAnswerJson(), studentAnswer)) {
-                total = total.add(paperQuestion.getQuestionScore() == null ? BigDecimal.ZERO : paperQuestion.getQuestionScore());
-            }
-        }
-        return total;
-    }
-
-    private boolean isObjectiveAnswerCorrect(String type, String answerJson, String normalizedStudent) {
-        java.util.List<String> accepted = parseAcceptedAnswers(answerJson);
-        if (accepted.isEmpty()) {
-            return false;
-        }
-        if ("MULTIPLE".equalsIgnoreCase(type)) {
-            String studentSorted = normalizedStudent.replaceAll("[^a-z0-9]", "");
-            char[] sorted = studentSorted.toCharArray();
-            java.util.Arrays.sort(sorted);
-            String studentSortedStr = new String(sorted);
-            for (String option : accepted) {
-                String optionSorted = normalize(option).replaceAll("[^a-z0-9]", "");
-                char[] optionChars = optionSorted.toCharArray();
-                java.util.Arrays.sort(optionChars);
-                if (studentSortedStr.equals(new String(optionChars))) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        if ("FILL".equalsIgnoreCase(type)) {
-            for (String option : accepted) {
-                if (normalize(option).equals(normalizedStudent)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        for (String option : accepted) {
-            if (normalize(option).equals(normalizedStudent)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private java.util.List<String> parseAcceptedAnswers(String answerJson) {
-        java.util.List<String> accepted = new java.util.ArrayList<>();
-        if (answerJson == null || answerJson.isBlank()) {
-            return accepted;
-        }
-        try {
-            com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
-            Object parsed = mapper.readValue(answerJson, Object.class);
-            collectAnswers(parsed, accepted);
-        } catch (Exception ignore) {
-            accepted.add(answerJson);
-        }
-        return accepted;
-    }
-
-    private void collectAnswers(Object value, java.util.List<String> sink) {
-        if (value == null) {
-            return;
-        }
-        if (value instanceof java.util.List<?> list) {
-            for (Object item : list) {
-                collectAnswers(item, sink);
-            }
-        } else if (value instanceof java.util.Map<?, ?> map) {
-            Object answer = map.get("answer");
-            if (answer != null) {
-                sink.add(String.valueOf(answer));
-            } else {
-                for (Object item : map.values()) {
-                    collectAnswers(item, sink);
-                }
-            }
-        } else {
-            sink.add(String.valueOf(value));
-        }
-    }
-
-    private String normalize(String value) {
-        return value == null ? "" : value.replaceAll("\\s+", "").toLowerCase();
-    }
-
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
     @GetMapping("/questions/{questionId}")
     public ApiResponse<Question> getQuestion(
             @RequestHeader(value = "Authorization", required = false) String authorization,
@@ -601,9 +540,11 @@ public class QuestionController {
     ) {
         Long teacherId = parseUserId(authorization);
         Question question = findTeacherQuestion(questionId, teacherId);
+        bindings.displayQuestions(List.of(question));
         return ApiResponse.success(question);
     }
 
+    @org.springframework.transaction.annotation.Transactional
     @PutMapping("/questions/{questionId}")
     public ApiResponse<Question> updateQuestion(
             @RequestHeader(value = "Authorization", required = false) String authorization,
@@ -611,8 +552,11 @@ public class QuestionController {
             @RequestBody UpdateQuestionRequest request
     ) {
         Long teacherId = parseUserId(authorization);
+        bindings.lock();
         Question question = findTeacherQuestion(questionId, teacherId);
-        question.setCatalogNodeId(request.catalogNodeId());
+        requirePersonal(question);
+        if (teachingClassRepository != null) access.chapter(request.catalogNodeId());
+        if (request.catalogNodeId() != null) question.setCatalogNodeId(request.catalogNodeId());
         if (request.questionType() != null) {
             question.setQuestionType(request.questionType());
         }
@@ -640,29 +584,41 @@ public class QuestionController {
         if (request.testCases() != null) {
             question.setJudgeConfigJson(request.testCases());
         }
-        Question saved = questionRepository.save(question);
-
-        if (request.knowledgeNodeIds() != null) {
-            questionKnowledgeRepository.deleteByQuestionId(questionId);
-            for (Long id : request.knowledgeNodeIds()) {
-                QuestionKnowledge relation = new QuestionKnowledge();
-                relation.setQuestionId(saved.getId());
-                relation.setNodeId(id);
-                relation.setRelevance(BigDecimal.ONE);
-                relation.setCreatedAt(LocalDateTime.now());
-                questionKnowledgeRepository.save(relation);
-            }
-        }
-        return ApiResponse.success(saved);
+        QuestionRules.prepare(question);
+        bindings.saveQuestion(question, request.knowledgeNodeIds(), false);
+        return ApiResponse.success(questionRepository.save(question));
     }
 
+    public record SupplementRequest(List<Long> questionIds, List<Long> knowledgeNodeIds) {}
+
+    @org.springframework.transaction.annotation.Transactional
+    @PutMapping("/questions/knowledge/batch")
+    public ApiResponse<Map<String, Integer>> supplementKnowledge(@RequestBody SupplementRequest request) {
+        Long teacherId = access.teacherId();
+        bindings.lock();
+        if (request.questionIds() == null || request.questionIds().isEmpty()
+                || request.questionIds().stream().anyMatch(id -> id == null || id < 1)) {
+            throw new BusinessException(400, "请先选择题目。");
+        }
+        List<Long> ids = request.questionIds().stream().distinct().toList();
+        var classes = access.classIds();
+        Long courseId = course.courseId();
+        var owned = questionRepository.findAllById(ids);
+        if (owned.size() != ids.size() || owned.stream().anyMatch(q -> Boolean.TRUE.equals(q.getDeleted())
+                || q.getBankCode()!=null || !isTeacherQuestion(q, teacherId, courseId, classes))) throw com.smartcourse.backend.service.ClassAccess.denied();
+        return ApiResponse.success(Map.of("updatedCount", bindings.supplement(ids, request.knowledgeNodeIds())));
+    }
+
+    @org.springframework.transaction.annotation.Transactional
     @DeleteMapping("/questions/{questionId}")
     public ApiResponse<Void> deleteQuestion(
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @PathVariable Long questionId
     ) {
         Long teacherId = parseUserId(authorization);
+        bindings.lock();
         Question question = findTeacherQuestion(questionId, teacherId);
+        requirePersonal(question);
         question.setDeleted(true);
         questionRepository.save(question);
         return ApiResponse.success();
@@ -670,20 +626,30 @@ public class QuestionController {
 
     private Question findTeacherQuestion(Long questionId, Long teacherId) {
         Set<Long> teacherClassIds = teacherClassIds(teacherId);
+        Long courseId = course.courseId();
         return questionRepository.findById(questionId)
                 .filter(question -> !Boolean.TRUE.equals(question.getDeleted()))
-                .filter(question -> isTeacherQuestion(question, teacherId, teacherClassIds))
+                .filter(question -> isTeacherQuestion(question, teacherId, courseId, teacherClassIds))
                 .orElseThrow(() -> new BusinessException(5001, "题目不存在"));
     }
 
-    private boolean isTeacherQuestion(Question question, Long teacherId, Set<Long> teacherClassIds) {
+    private List<Question> ownedQuestions(Long teacherId) {
+        if (teachingClassRepository == null) return questionRepository.findAll();
+        var questions = new ArrayList<>(questionRepository.findByCreatedByAndDeletedFalse(teacherId));
+        questions.addAll(questionRepository.findByCourseIdAndBankCodeIsNotNullAndDeletedFalse(course.courseId()));
+        return questions;
+    }
+
+    private static void requirePersonal(Question q) {
+        if (q.getBankCode()!=null) throw new BusinessException(403, "公共题目为只读，请复制到个人题库后修改");
+
+    }
+
+    private boolean isTeacherQuestion(Question question, Long teacherId, Long courseId, Set<Long> teacherClassIds) {
         if (teachingClassRepository == null) {
             return true;
         }
-        if (question.getClassId() != null) {
-            return teacherClassIds.contains(question.getClassId());
-        }
-        return teacherId.equals(question.getCreatedBy());
+        return QuestionRules.readable(question,teacherId,courseId,teacherClassIds);
     }
 
     private void ensureTeacherClass(Long classId, Long teacherId) {
@@ -693,20 +659,14 @@ public class QuestionController {
         if (teachingClassRepository == null) {
             return;
         }
-        teachingClassRepository.findById(classId)
-                .filter(teachingClass -> !Boolean.TRUE.equals(teachingClass.getDeleted()))
-                .filter(teachingClass -> teacherId.equals(teachingClass.getTeacherId()))
-                .orElseThrow(() -> new BusinessException(404, "班级不存在"));
+        access.manage(classId);
     }
 
     private Set<Long> teacherClassIds(Long teacherId) {
         if (teachingClassRepository == null) {
             return Set.of();
         }
-        return teachingClassRepository.findByTeacherIdAndDeletedFalse(teacherId).stream()
-                .filter(teachingClass -> !"IMPORTED".equals(teachingClass.getClassType()))
-                .map(TeachingClass::getId)
-                .collect(Collectors.toSet());
+        return access.classIds();
     }
 
     private Long parseUserId(String authorization) {

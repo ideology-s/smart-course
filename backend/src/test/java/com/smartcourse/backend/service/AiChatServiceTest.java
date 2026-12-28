@@ -101,7 +101,7 @@ class AiChatServiceTest {
             assertThat(chunks).containsExactly("A", "B");
 
             List<String> emptyChunks = new ArrayList<>();
-            service.chatStream("hello", "ctx", emptyChunks::add);
+            assertThatThrownBy(()->service.chatStream("hello", "ctx", emptyChunks::add)).isInstanceOf(BusinessException.class);
             assertThat(emptyChunks).isEmpty();
 
             assertThatThrownBy(() -> service.chatStream("hello", "ctx", chunk -> { }))
@@ -134,16 +134,16 @@ class AiChatServiceTest {
     @Test
     void chatUsesDifyGatewayWhenDifyAppKeyIsConfigured() {
         DifyGatewayService difyGatewayService = mock(DifyGatewayService.class);
-        AiChatService service = new AiChatService(difyGatewayService);
+        AiChatService service = new AiChatService(TestAiRouter.router(difyGatewayService));
 
-        ReflectionTestUtils.setField(service, "difyApiKey", "app-test-key");
-        ReflectionTestUtils.setField(service, "difyBaseUrl", "http://localhost/v1");
+        TestAiRouter.set(service, "dify.api-key", "app-test-key");
+        TestAiRouter.set(service, "dify.base-url", "http://localhost/v1");
 
         when(difyGatewayService.chat(
                 eq("http://localhost/v1"),
                 eq("app-test-key"),
-                argThat(prompt -> prompt != null && prompt.contains("student context")),
-                eq("help me")
+                argThat(prompt -> prompt != null && !prompt.contains("student context")),
+                argThat(query->query.contains("student context")&&query.contains("help me"))
         )).thenReturn("dify reply");
 
         String reply = service.chat("help me", "student context");
@@ -152,18 +152,18 @@ class AiChatServiceTest {
         verify(difyGatewayService).chat(
                 eq("http://localhost/v1"),
                 eq("app-test-key"),
-                argThat(prompt -> prompt != null && prompt.contains("student context")),
-                eq("help me")
+                argThat(prompt -> prompt != null && !prompt.contains("student context")),
+                argThat(query->query.contains("student context")&&query.contains("help me"))
         );
     }
 
     @Test
     void generateKnowledgeGraphDraftUsesDifyGatewayWhenDifyAppKeyIsConfigured() {
         DifyGatewayService difyGatewayService = mock(DifyGatewayService.class);
-        AiChatService service = new AiChatService(difyGatewayService);
+        AiChatService service = new AiChatService(TestAiRouter.router(difyGatewayService));
 
-        ReflectionTestUtils.setField(service, "difyApiKey", "app-test-key");
-        ReflectionTestUtils.setField(service, "difyBaseUrl", "http://localhost/v1");
+        TestAiRouter.set(service, "dify.api-key", "app-test-key");
+        TestAiRouter.set(service, "dify.base-url", "http://localhost/v1");
 
         when(difyGatewayService.chat(
                 eq("http://localhost/v1"),
@@ -186,11 +186,11 @@ class AiChatServiceTest {
     @Test
     void generateKnowledgeGraphDraftPrefersDifyWorkflowWhenWorkflowKeyIsConfigured() {
         DifyGatewayService difyGatewayService = mock(DifyGatewayService.class);
-        AiChatService service = new AiChatService(difyGatewayService);
+        AiChatService service = new AiChatService(TestAiRouter.router(difyGatewayService));
 
-        ReflectionTestUtils.setField(service, "difyApiKey", "app-chat-key");
-        ReflectionTestUtils.setField(service, "difyKnowledgeGraphWorkflowKey", "app-workflow-key");
-        ReflectionTestUtils.setField(service, "difyBaseUrl", "http://localhost/v1");
+        TestAiRouter.set(service, "dify.api-key", "app-chat-key");
+        TestAiRouter.set(service, "dify.knowledge-graph-workflow-key", "app-workflow-key");
+        TestAiRouter.set(service, "dify.base-url", "http://localhost/v1");
 
         when(difyGatewayService.runWorkflow(
                 eq("http://localhost/v1"),
@@ -213,11 +213,11 @@ class AiChatServiceTest {
     @Test
     void generateCourseCatalogDraftPrefersDifyWorkflowWhenWorkflowKeyIsConfigured() {
         DifyGatewayService difyGatewayService = mock(DifyGatewayService.class);
-        AiChatService service = new AiChatService(difyGatewayService);
+        AiChatService service = new AiChatService(TestAiRouter.router(difyGatewayService));
 
-        ReflectionTestUtils.setField(service, "difyApiKey", "app-chat-key");
-        ReflectionTestUtils.setField(service, "difyCourseCatalogWorkflowKey", "app-catalog-workflow-key");
-        ReflectionTestUtils.setField(service, "difyBaseUrl", "http://localhost/v1");
+        TestAiRouter.set(service, "dify.api-key", "app-chat-key");
+        TestAiRouter.set(service, "dify.course-catalog-workflow-key", "app-catalog-workflow-key");
+        TestAiRouter.set(service, "dify.base-url", "http://localhost/v1");
 
         when(difyGatewayService.runWorkflow(
                 eq("http://localhost/v1"),
@@ -238,13 +238,13 @@ class AiChatServiceTest {
     }
 
     private AiChatService serviceFor(String baseUrl) {
-        AiChatService service = new AiChatService(mock(DifyGatewayService.class));
-        ReflectionTestUtils.setField(service, "apiKey", "test-key");
-        ReflectionTestUtils.setField(service, "baseUrl", baseUrl);
-        ReflectionTestUtils.setField(service, "model", "test-model");
-        ReflectionTestUtils.setField(service, "difyApiKey", "");
-        ReflectionTestUtils.setField(service, "difyKnowledgeGraphWorkflowKey", "");
-        ReflectionTestUtils.setField(service, "difyCourseCatalogWorkflowKey", "");
+        AiChatService service = new AiChatService(TestAiRouter.router(mock(DifyGatewayService.class)));
+        TestAiRouter.set(service, "ai.api-key", "test-key");
+        TestAiRouter.set(service, "ai.base-url", baseUrl);
+        TestAiRouter.set(service, "ai.model", "test-model");
+        TestAiRouter.set(service, "dify.api-key", "");
+        TestAiRouter.set(service, "dify.knowledge-graph-workflow-key", "");
+        TestAiRouter.set(service, "dify.course-catalog-workflow-key", "");
         return service;
     }
 

@@ -25,6 +25,17 @@ public class DifyGatewayService {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final HttpClient httpClient;
+    private static final ThreadLocal<Long> DEADLINE=new ThreadLocal<>();
+    static String timed(int seconds,java.util.function.Supplier<String> call){
+        DEADLINE.set(System.nanoTime()+seconds*1000000000L);
+        try{return call.get();}finally{DEADLINE.remove();}
+    }
+    private static Duration timeout(int fallback){
+        if(DEADLINE.get()==null)return Duration.ofSeconds(fallback);
+        long left=DEADLINE.get()-System.nanoTime();
+        if(left<=0)throw AiErrors.timeout();
+        return Duration.ofNanos(left);
+    }
 
     public DifyGatewayService() {
         this(HttpClient.newBuilder()
@@ -38,7 +49,7 @@ public class DifyGatewayService {
 
     public String chat(String baseUrl, String appKey, String systemPrompt, String userMessage) {
         if (appKey == null || appKey.isBlank()) {
-            throw new BusinessException(500, "Dify 应用未配置 API Key");
+            throw AiErrors.invalid();
         }
 
         try {
@@ -53,33 +64,33 @@ public class DifyGatewayService {
                     .header("Content-Type", "application/json")
                     .header("Authorization", "Bearer " + appKey)
                     .POST(HttpRequest.BodyPublishers.ofString(MAPPER.writeValueAsString(body)))
-                    .timeout(Duration.ofSeconds(60))
+                    .timeout(timeout(60))
                     .build();
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
-                throw new BusinessException(500, "Dify 聊天服务请求失败: HTTP " + response.statusCode());
+                throw AiErrors.http(response.statusCode(),response.body());
             }
 
             JsonNode root = MAPPER.readTree(response.body());
             String answer = sanitizeAnswer(root.path("answer").asText(""));
             if (answer.isEmpty()) {
-                throw new BusinessException(500, "Dify 聊天服务返回为空");
+                throw AiErrors.invalid();
             }
             return answer;
         } catch (BusinessException ex) {
             throw ex;
         } catch (IOException e) {
-            throw new BusinessException(500, "Dify 聊天服务连接失败: " + e.getMessage());
+            throw e instanceof java.net.http.HttpTimeoutException ? AiErrors.timeout() : AiErrors.network();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new BusinessException(500, "Dify 聊天服务请求被中断");
+            throw AiErrors.invalid();
         }
     }
 
     public String runWorkflow(String baseUrl, String workflowKey, Map<String, Object> inputs) {
         if (workflowKey == null || workflowKey.isBlank()) {
-            throw new BusinessException(500, "Dify 工作流未配置 API Key");
+            throw AiErrors.invalid();
         }
 
         try {
@@ -93,33 +104,42 @@ public class DifyGatewayService {
                     .header("Content-Type", "application/json")
                     .header("Authorization", "Bearer " + workflowKey)
                     .POST(HttpRequest.BodyPublishers.ofString(MAPPER.writeValueAsString(body)))
-                    .timeout(Duration.ofSeconds(180))
+                    .timeout(timeout(180))
                     .build();
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
-                throw new BusinessException(500, "Dify 工作流请求失败: HTTP " + response.statusCode() + "，" + trimResponseBody(response.body()));
+                throw AiErrors.http(response.statusCode(),response.body());
             }
 
             JsonNode root = MAPPER.readTree(response.body());
+            JsonNode data = root.path("data");
+            String status = data.path("status").asText(null);
+            if ("failed".equals(status) && data.path("error").asText("")
+                    .contains("Server disconnected without sending a response.")) {
+                throw AiErrors.network();
+            }
+            if (status != null && !"succeeded".equals(status)) {
+                throw AiErrors.invalid();
+            }
             String result = extractWorkflowResult(root);
             if (result.isBlank()) {
-                throw new BusinessException(500, "Dify 工作流返回为空");
+                throw AiErrors.invalid();
             }
             return sanitizeAnswer(result);
         } catch (BusinessException ex) {
             throw ex;
         } catch (IOException e) {
-            throw new BusinessException(500, "Dify 工作流连接失败: " + e.getMessage());
+            throw e instanceof java.net.http.HttpTimeoutException ? AiErrors.timeout() : AiErrors.network();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new BusinessException(500, "Dify 工作流请求被中断");
+            throw AiErrors.invalid();
         }
     }
 
     public String uploadFile(String baseUrl, String appKey, Path filePath, String originalFilename, String user) {
         if (appKey == null || appKey.isBlank()) {
-            throw new BusinessException(500, "Dify 工作流未配置 API Key");
+            throw AiErrors.invalid();
         }
         if (filePath == null || !Files.exists(filePath)) {
             throw new BusinessException(500, "待上传到 Dify 的文件不存在");
@@ -133,12 +153,12 @@ public class DifyGatewayService {
                     .header("Authorization", "Bearer " + appKey)
                     .header("Content-Type", "multipart/form-data; boundary=" + boundary)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(body))
-                    .timeout(Duration.ofSeconds(180))
+                    .timeout(timeout(180))
                     .build();
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200 && response.statusCode() != 201) {
-                throw new BusinessException(500, "Dify 文件上传失败: HTTP " + response.statusCode() + "，" + trimResponseBody(response.body()));
+                throw AiErrors.http(response.statusCode(),response.body());
             }
 
             JsonNode root = MAPPER.readTree(response.body());
@@ -147,16 +167,16 @@ public class DifyGatewayService {
                 id = root.path("data").path("id").asText("");
             }
             if (id.isBlank()) {
-                throw new BusinessException(500, "Dify 文件上传返回缺少文件 ID");
+                throw AiErrors.invalid();
             }
             return id;
         } catch (BusinessException ex) {
             throw ex;
         } catch (IOException e) {
-            throw new BusinessException(500, "Dify 文件上传失败: " + e.getMessage());
+            throw e instanceof java.net.http.HttpTimeoutException ? AiErrors.timeout() : AiErrors.network();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new BusinessException(500, "Dify 文件上传请求被中断");
+            throw AiErrors.invalid();
         }
     }
 
@@ -186,14 +206,6 @@ public class DifyGatewayService {
         output.write(Files.readAllBytes(filePath));
         output.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
         return output.toByteArray();
-    }
-
-    private String trimResponseBody(String body) {
-        String value = body == null ? "" : body.replaceAll("\\s+", " ").trim();
-        if (value.isBlank()) {
-            return "响应体为空";
-        }
-        return value.length() <= 500 ? value : value.substring(0, 500) + "...";
     }
 
     private String sanitizeAnswer(String answer) {

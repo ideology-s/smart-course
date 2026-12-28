@@ -1,6 +1,7 @@
 import request from './request'
 
 export interface LearningTask {
+  videoThreshold?: number
   id: number
   classId: number
   catalogNodeId?: number | null
@@ -44,7 +45,7 @@ export interface PageResult<T> {
   total: number
 }
 
-export function getTasks(params?: { page?: number; pageSize?: number; classId?: number; taskType?: string; status?: string }) {
+export function getTasks(params?: { page?: number; pageSize?: number; knowledgeNodeIds?: string; classId?: number; taskType?: string; status?: string }) {
   return request.get<any, { code: number; data: PageResult<LearningTask> }>('/api/tasks', { params })
 }
 
@@ -53,6 +54,8 @@ export function getTaskDetail(taskId: number) {
 }
 
 export function createTask(data: {
+  gradingRubric?: import('./grading').Rubric
+  videoThreshold?: number
   classId: number
   catalogNodeId?: number | null
   creatorId: number
@@ -74,6 +77,7 @@ export function createTask(data: {
 }
 
 export function updateTask(taskId: number, data: {
+  gradingRubric?: import('./grading').Rubric
   catalogNodeId?: number | null
   taskTitle?: string
   taskType?: string
@@ -109,6 +113,7 @@ export function gradeSubmission(submissionId: number, data: { score: number; tea
 }
 
 export interface AiHomeworkGradingResult {
+  analysisScope?: string
   score: number
   maxScore?: number
   comment?: string
@@ -116,8 +121,14 @@ export interface AiHomeworkGradingResult {
   improvements?: string[]
 }
 
-export function aiGradeHomeworkSubmission(submissionId: number) {
-  return request.post<any, { code: number; data: AiHomeworkGradingResult }>(`/api/submissions/${submissionId}/ai-grade`, {}, { skipGlobalErrorMessage: true })
+export function aiGradeHomeworkSubmission(submissionId: number, regenerate = false, signal?: AbortSignal) {
+  return request.post<any, { code: number; data: AiHomeworkGradingResult }>(`/api/submissions/${submissionId}/ai-grade`, {}, {
+    timeout: 195000, params: { regenerate }, signal, skipGlobalErrorMessage: true,
+  })
+}
+
+export function savedAiHomeworkGradingResult(submissionId: number) {
+  return request.get<any, { code: number; data: Partial<AiHomeworkGradingResult> }>(`/api/submissions/${submissionId}/ai-grade`, { skipGlobalErrorMessage: true })
 }
 
 export function gradeMissingSubmission(taskId: number, data: { studentId: number; score: number; gradedBy?: number }) {

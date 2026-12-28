@@ -25,6 +25,14 @@ public class GlobalExceptionHandler {
         return ApiResponse.error(400, message);
     }
 
+    @ExceptionHandler({org.springframework.web.bind.MissingServletRequestParameterException.class,
+            org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class,
+            org.springframework.http.converter.HttpMessageNotReadableException.class})
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public ApiResponse<Void> invalidParameters() {
+        return ApiResponse.error(400, "请检查必填参数及数据格式");
+    }
+
     @ExceptionHandler(NoResourceFoundException.class)
     @ResponseStatus(HttpStatus.NOT_FOUND)
     public ApiResponse<Void> handleNotFoundException(NoResourceFoundException exception) {
@@ -40,7 +48,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(Exception.class)
     @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)
     public ApiResponse<Void> handleException(Exception exception) {
-        exception.printStackTrace();
+        org.slf4j.LoggerFactory.getLogger(getClass()).error("Unhandled request failure type={}",exception.getClass().getSimpleName());
         return ApiResponse.error(500, "服务器异常");
     }
 }

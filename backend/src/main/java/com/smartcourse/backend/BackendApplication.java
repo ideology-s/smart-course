@@ -7,7 +7,10 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 public class BackendApplication {
 
     public static void main(String[] args) {
-        SpringApplication.run(BackendApplication.class, args);
+        // Different domains have nested records named Filter, Review and Stats.
+        var app = new SpringApplication(BackendApplication.class);
+        app.setDefaultProperties(java.util.Map.of("springdoc.use-fqn", "true"));
+        app.run(args);
     }
 
 }

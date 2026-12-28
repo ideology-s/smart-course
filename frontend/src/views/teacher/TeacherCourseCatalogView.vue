@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, reactive, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import type { UploadFile, UploadUserFile } from 'element-plus'
 import {
   Delete,
@@ -12,11 +12,14 @@ import {
   Upload,
 } from '@element-plus/icons-vue'
 import { generateCourseCatalogDraft, type AiCourseCatalogDraft } from '../../api/courses'
-import { getKnowledgeGraph, createKnowledgeNode, type KnowledgeNodeRecord } from '../../api/knowledge'
-import { getClassDetail, updateClass } from '../../api/classes'
+import { linkKnowledgeChapter } from '../../api/knowledge'
+import KnowledgeTagInput from '../../components/teacher/KnowledgeTagInput.vue'
+import { chapterTitle, useCourseKnowledge } from '../../stores/knowledgeHub'
+import { getCourse, saveCatalog } from '../../api/courses'
+import { teaching } from '../../stores/teaching'
 import { getResources, type CourseResource } from '../../api/resources'
 import { getTasks, type LearningTask } from '../../api/tasks'
-import { confirmDanger } from '../../utils/confirm'
+import { confirmDanger, confirmPrimary } from '../../utils/confirm'
 
 interface CatalogForm {
   title: string
@@ -37,40 +40,37 @@ interface CatalogNode {
   resources: string[]
   tasks: string[]
   knowledgePoints: string[]
-  stats: {
-    learners: number
-    completionRate: number
-    avgDuration: string
-    videoHeat: string
-  }
+
 }
 
-const route = useRoute()
+
 const router = useRouter()
 const showTeacherToast = inject<(message: string) => void>('showTeacherToast')
 
-const courseMap: Record<number, string> = {
-  1: 'Python编程与数据分析基础',
-  2: '软件工程经济学',
-  3: '数据结构',
-  4: '人工智能导论',
-  5: '数据库系统原理',
-}
-
 const catalogNodes = ref<CatalogNode[]>([])
 
-const courseId = computed(() => Number(route.params.courseId || 0))
-const courseName = computed(() => String(route.query.name || courseMap[courseId.value] || '未命名课程'))
+const courseId = computed(() => teaching.course!.id)
+const courseName = computed(() => teaching.course!.courseName)
+const canEdit = computed(() => teaching.course!.canEdit)
 const currentNodes = computed(() => catalogNodes.value.filter((node) => node.courseId === courseId.value))
 const courseResources = ref<CourseResource[]>([])
 const courseTasks = ref<LearningTask[]>([])
-const courseKnowledgeNodes = ref<KnowledgeNodeRecord[]>([])
+const { nodes: courseKnowledgeNodes, error: knowledgeError, refreshKnowledge } = useCourseKnowledge()
 const rootNodes = computed(() => currentNodes.value.filter((node) => node.parentId === null))
 const selectedNodeId = ref<number | null>(null)
 const selectedNodeIds = ref<number[]>([])
 const catalogDeleting = ref(false)
 const catalogSaving = ref(false)
 const outlineImporting = ref(false)
+const outlinePreview = ref<CatalogNode[]>([])
+let outlineController: AbortController | undefined
+function cancelOutline() {
+  outlineController?.abort()
+  outlinePreview.value = []
+  selectedOutlineFile.value = null
+  selectedOutlineFileName.value = ''
+  outlineFileList.value = []
+}
 const outlineImportDialogVisible = ref(false)
 const outlineFileList = ref<UploadUserFile[]>([])
 const selectedOutlineFileName = ref('')
@@ -78,12 +78,7 @@ const selectedOutlineFile = ref<File | null>(null)
 const nodeDialogVisible = ref(false)
 const isEditingDetail = ref(false)
 const editableTitle = ref('')
-const newKnowledgePoint = ref('')
-const knowledgeCandidateOptions = computed(() => courseKnowledgeNodes.value.map((node) => ({
-  id: node.id,
-  name: node.nodeName,
-  chapter: currentNodes.value.find((item) => item.id === node.catalogNodeId)?.title || '整门课程',
-})))
+const newKnowledgePoint = ref<number[]>([])
 const isAddingKnowledgePoint = ref(false)
 const nodeForm = reactive<CatalogForm>({
   title: '',
@@ -93,20 +88,7 @@ const nodeForm = reactive<CatalogForm>({
   published: false,
 })
 
-const parseCourseInfo = (courseInfoJson: string | null, courseInfo?: Record<string, unknown>) => {
-  if (courseInfo) return courseInfo
-  if (!courseInfoJson) return {}
-  try {
-    return JSON.parse(courseInfoJson) as Record<string, unknown>
-  } catch {
-    return {}
-  }
-}
-
 const normalizeCatalogNode = (node: Partial<CatalogNode>): CatalogNode => {
-  const stats = typeof node.stats === 'object' && node.stats
-    ? { ...buildDefaultStats(), ...node.stats }
-    : buildDefaultStats()
   return {
     id: Number(node.id),
     parentId: node.parentId == null ? null : Number(node.parentId),
@@ -118,30 +100,29 @@ const normalizeCatalogNode = (node: Partial<CatalogNode>): CatalogNode => {
     resources: Array.isArray(node.resources) ? node.resources.map(String) : [],
     tasks: Array.isArray(node.tasks) ? node.tasks.map(String) : [],
     knowledgePoints: Array.isArray(node.knowledgePoints) ? node.knowledgePoints.map(String) : [],
-    stats,
   }
 }
 
 const loadCatalogNodes = async () => {
   if (!courseId.value) return
   try {
-    const [classResult, resourceResult, taskResult, knowledgeResult] = await Promise.allSettled([
-      getClassDetail(courseId.value),
-      getResources({ page: 1, pageSize: 1000, classId: courseId.value }),
-      getTasks({ page: 1, pageSize: 1000, classId: courseId.value }),
-      getKnowledgeGraph(courseId.value),
+    const [classResult, resourceResult, taskResult] = await Promise.allSettled([
+      getCourse(),
+      getResources({ page: 1, pageSize: 1000 }),
+      getTasks({ page: 1, pageSize: 1000 }),
+      refreshKnowledge(),
     ])
 
     if (classResult.status === 'rejected') throw classResult.reason
 
-    const info = parseCourseInfo(classResult.value.data.courseInfoJson, classResult.value.data.courseInfo)
+    teaching.course = classResult.value.data
+    const info = teaching.course
     const storedNodes = Array.isArray(info.catalogNodes)
       ? (info.catalogNodes as Partial<CatalogNode>[]).map(normalizeCatalogNode).filter((node) => Number.isFinite(node.id))
       : []
 
     courseResources.value = resourceResult.status === 'fulfilled' ? resourceResult.value.data.records : []
     courseTasks.value = taskResult.status === 'fulfilled' ? taskResult.value.data.records : []
-    courseKnowledgeNodes.value = knowledgeResult.status === 'fulfilled' ? knowledgeResult.value.data.nodes : []
 
     catalogNodes.value = [
       ...catalogNodes.value.filter((node) => node.courseId !== courseId.value),
@@ -153,9 +134,32 @@ const loadCatalogNodes = async () => {
   }
 }
 
-const persistCatalogNodes = () => updateClass(courseId.value, {
-  catalogNodes: currentNodes.value.map((node) => ({ ...node })) as unknown as Record<string, unknown>[],
-})
+const persistCatalogNodes = async () => {
+  const draft = currentNodes.value
+  const selectedIndex = draft.findIndex(n => n.id === selectedNodeId.value)
+  const result = await saveCatalog(teaching.course!.revision, draft.map((n,sortOrder) => ({
+    id:n.id,parentId:n.parentId,nodeType:n.nodeType,courseId:courseId.value,title:n.title,
+    code:n.code,published:n.published,sortOrder,knowledgePoints:n.id < 0 ? n.knowledgePoints : undefined,
+  })))
+  teaching.course = result.data
+  catalogNodes.value = result.data.catalogNodes.map(normalizeCatalogNode)
+  selectedNodeId.value = catalogNodes.value[selectedIndex]?.id ?? null
+  await refreshKnowledge()
+}
+
+async function move(direction:number) {
+  const node=selectedNode.value
+  if (!node) return
+  const siblings=currentNodes.value.filter(n=>n.parentId === node.parentId)
+  const target=siblings[siblings.indexOf(node)+direction]
+  if (!target) return
+  const before=[...catalogNodes.value]
+  const i=before.indexOf(node), j=before.indexOf(target)
+  catalogNodes.value[i]=target
+  catalogNodes.value[j]=node
+  catalogSaving.value=true
+  try { await persistCatalogNodes() } catch { catalogNodes.value=before } finally { catalogSaving.value=false }
+}
 
 onMounted(loadCatalogNodes)
 
@@ -203,7 +207,7 @@ const chineseNumber = (value: number) => {
 const selectNode = (node: CatalogNode) => {
   selectedNodeId.value = node.id
   isEditingDetail.value = false
-  newKnowledgePoint.value = ''
+  newKnowledgePoint.value = []
 }
 
 const isNodeSelected = (nodeId: number) => selectedNodeIds.value.includes(nodeId)
@@ -233,38 +237,20 @@ const handleNodeSelectionChange = (nodeId: number, checked: string | number | bo
   toggleNodeSelection(nodeId, Boolean(checked))
 }
 
-const nextNodeId = () => Math.max(0, ...catalogNodes.value.map((node) => node.id)) + 1
+let temporaryKey = 0
+const nextNodeId = () => --temporaryKey
 
 const uniqueList = (items: string[]) => Array.from(new Set(items.map((item) => item.trim()).filter(Boolean)))
 
-const resourceLabel = (resource: CourseResource) => resource.resourceTitle || resource.fileName || `资源 #${resource.id}`
-const taskLabel = (task: LearningTask) => task.taskTitle || `任务 #${task.id}`
-const nodeIdSet = (nodes: CatalogNode[]) => new Set(nodes.map((node) => node.id))
-
-const buildDefaultStats = () => ({
-  learners: 0,
-  completionRate: 0,
-  avgDuration: '0 分钟',
-  videoHeat: '暂无视频学习数据',
-})
-
-const extractMinutes = (duration: string) => Number(duration.match(/\d+/)?.[0] ?? 0)
-
-const buildAggregateStats = (nodes: CatalogNode[]) => {
-  if (!nodes.length) return buildDefaultStats()
-  const learners = Math.max(...nodes.map((node) => node.stats.learners))
-  const completionRate = Math.round(
-    nodes.reduce((total, node) => total + node.stats.completionRate, 0) / nodes.length,
-  )
-  const totalDuration = nodes.reduce((total, node) => total + extractMinutes(node.stats.avgDuration), 0)
-  const heatNotes = uniqueList(nodes.map((node) => node.stats.videoHeat)).slice(0, 2)
-  return {
-    learners,
-    completionRate,
-    avgDuration: `${totalDuration} 分钟`,
-    videoHeat: heatNotes.length ? heatNotes.join('；') : '暂无视频学习数据',
-  }
+const classLabel = (id?: number | null) => {
+  const target = teaching.classes.find(c => c.id === id)
+  return target ? ' · ' + target.className + ' · ' + target.semester : ''
 }
+const resourceLabel = (resource: CourseResource) =>
+  (resource.resourceTitle || resource.fileName || '资源 #' + resource.id) + classLabel(resource.classId)
+const taskLabel = (task: LearningTask) =>
+  (task.taskTitle || '任务 #' + task.id) + classLabel(task.classId)
+const nodeIdSet = (nodes: CatalogNode[]) => new Set(nodes.map((node) => node.id))
 
 const selectedDetail = computed(() => {
   if (!selectedNode.value) return null
@@ -279,16 +265,15 @@ const selectedDetail = computed(() => {
     .filter((task) => task.catalogNodeId != null && ids.has(Number(task.catalogNodeId)))
     .map(taskLabel)
   const linkedKnowledgePoints = courseKnowledgeNodes.value
-    .filter((node) => node.catalogNodeId != null && ids.has(Number(node.catalogNodeId)))
-    .map((node) => node.nodeName)
+    .filter(node => node.status === 'CONFIRMED' && node.catalogNodeId != null && ids.has(node.catalogNodeId))
+
 
   return {
     ...selectedNode.value,
     published: nodes.every((node) => node.published),
     resources: uniqueList([...nodes.flatMap((node) => node.resources), ...linkedResources]),
     tasks: uniqueList([...nodes.flatMap((node) => node.tasks), ...linkedTasks]),
-    knowledgePoints: uniqueList([...nodes.flatMap((node) => node.knowledgePoints), ...linkedKnowledgePoints]),
-    stats: buildAggregateStats(nodes),
+    knowledgePoints: linkedKnowledgePoints,
   }
 })
 const resetNodeForm = () => {
@@ -333,7 +318,6 @@ const saveNode = async () => {
     resources: [],
     tasks: [],
     knowledgePoints: [],
-    stats: buildDefaultStats(),
   }
   catalogNodes.value.push(newNode)
   selectedNodeId.value = newNode.id
@@ -354,14 +338,14 @@ const saveNode = async () => {
 const startInlineEdit = () => {
   if (!selectedNode.value) return
   editableTitle.value = selectedNode.value.title
-  newKnowledgePoint.value = ''
+  newKnowledgePoint.value = []
   isEditingDetail.value = true
 }
 
 const cancelInlineEdit = () => {
   isEditingDetail.value = false
   editableTitle.value = ''
-  newKnowledgePoint.value = ''
+  newKnowledgePoint.value = []
 }
 
 const saveInlineEdit = async () => {
@@ -387,65 +371,30 @@ const saveInlineEdit = async () => {
   }
 }
 
-const addKnowledgePoint = async () => {
-  if (!selectedNode.value) return
-  const value = newKnowledgePoint.value.trim()
-  if (!value) return
-
-  const targetNode = selectedNode.value
-  const previousPoints = [...targetNode.knowledgePoints]
-  const existingLinked = courseKnowledgeNodes.value.some(
-    (node) => node.nodeName === value && Number(node.catalogNodeId) === targetNode.id,
-  )
-
-  if (!targetNode.knowledgePoints.includes(value)) targetNode.knowledgePoints.push(value)
-  catalogSaving.value = true
-  try {
-    if (!existingLinked) {
-      const response = await createKnowledgeNode({
-        courseId: courseId.value,
-        catalogNodeId: targetNode.id,
-        nodeName: value,
-        nodeCode: targetNode.code + '-KP-' + (targetNode.knowledgePoints.length),
-        description: targetNode.title + '中的课程知识点。',
-        difficulty: '基础',
-        level: 1,
-      })
-      courseKnowledgeNodes.value.push(response.data)
-    }
-    await persistCatalogNodes()
-    newKnowledgePoint.value = ''
-    isAddingKnowledgePoint.value = false
-    showTeacherToast?.('知识点已加入课程知识点中心，并关联当前目录')
-  } catch {
-    targetNode.knowledgePoints = previousPoints
-    showTeacherToast?.('知识点关联失败，请重试')
-  } finally {
-    catalogSaving.value = false
-  }
-}
-
 const showKnowledgePointInput = () => {
+  newKnowledgePoint.value = []
   isAddingKnowledgePoint.value = true
 }
 
-const removeKnowledgePoint = async (point: string) => {
-  if (!selectedNode.value) return
-  const targets = selectedNode.value.nodeType === '章'
-    ? [selectedNode.value, ...descendantNodes(selectedNode.value.id)]
-    : [selectedNode.value]
-  const previousValues = new Map(targets.map((node) => [node.id, [...node.knowledgePoints]]))
-  targets.forEach((node) => {
-    node.knowledgePoints = node.knowledgePoints.filter((item) => item !== point)
-  })
-  try {
-    await persistCatalogNodes()
-  } catch {
-    targets.forEach((node) => {
-      node.knowledgePoints = previousValues.get(node.id) ?? []
-    })
-    showTeacherToast?.('移除知识点关联失败，请重试')
-  }
+const addKnowledgePoint = async () => {
+  const chapter = selectedNode.value
+  const point = courseKnowledgeNodes.value.find(n => n.id === newKnowledgePoint.value[0])
+  if (!chapter || !point || catalogSaving.value) return
+  const source = point.catalogNodeId ? chapterTitle(point.catalogNodeId) : '未归档'
+  await confirmPrimary('将“' + point.nodeName + '”从“' + source + '”移至“' + chapter.title + '”？原有题目和资源关联将保留。', async () => {
+    catalogSaving.value = true
+    try {
+      await linkKnowledgeChapter(point.id, chapter.id, point.catalogNodeId)
+      newKnowledgePoint.value = []
+      isAddingKnowledgePoint.value = false
+      await refreshKnowledge()
+      showTeacherToast?.(point.status === 'DRAFT' ? '已移动，请在图谱确认草稿' : '知识点已移动')
+    } catch {
+      showTeacherToast?.('知识点移动失败，请刷新目录重试')
+    } finally {
+      catalogSaving.value = false
+    }
+  }, '确认移动', '移动知识点')
 }
 
 const toggleSelectedPublishStatus = async () => {
@@ -471,6 +420,7 @@ const toggleSelectedPublishStatus = async () => {
 }
 
 const openOutlineImportDialog = () => {
+  cancelOutline()
   outlineFileList.value = []
   selectedOutlineFileName.value = ''
   selectedOutlineFile.value = null
@@ -478,6 +428,7 @@ const openOutlineImportDialog = () => {
 }
 
 const handleOutlineFileChange = (uploadFile: UploadFile) => {
+  outlinePreview.value = []
   selectedOutlineFileName.value = uploadFile.name
   selectedOutlineFile.value = uploadFile.raw ?? null
   outlineFileList.value = [{ name: uploadFile.name, url: '' }]
@@ -485,10 +436,9 @@ const handleOutlineFileChange = (uploadFile: UploadFile) => {
 
 const buildImportedCatalogNodes = (draft: AiCourseCatalogDraft): CatalogNode[] => {
   const codeToId = new Map<string, number>()
-  let nextId = nextNodeId()
+
   draft.nodes.forEach((node) => {
-    codeToId.set(node.code, nextId)
-    nextId += 1
+    codeToId.set(node.code, nextNodeId())
   })
 
   return draft.nodes.map((node): CatalogNode => ({
@@ -502,11 +452,11 @@ const buildImportedCatalogNodes = (draft: AiCourseCatalogDraft): CatalogNode[] =
     resources: [],
     tasks: [],
     knowledgePoints: uniqueList(node.knowledgePoints ?? []),
-    stats: buildDefaultStats(),
   }))
 }
 
 const confirmOutlineImport = async () => {
+  if (outlineImporting.value) return
   if (!selectedOutlineFile.value || !selectedOutlineFileName.value) {
     showTeacherToast?.('请先选择大纲文件')
     return
@@ -515,16 +465,19 @@ const confirmOutlineImport = async () => {
   const previousNodes = [...catalogNodes.value]
   outlineImporting.value = true
   try {
-    const response = await generateCourseCatalogDraft(courseId.value, selectedOutlineFile.value)
-    const importedNodes = buildImportedCatalogNodes(response.data)
-    if (!importedNodes.length) {
-      showTeacherToast?.('未识别到有效目录，请更换文件后重试')
+    if (!outlinePreview.value.length) {
+      outlineController = new AbortController()
+      const response = await generateCourseCatalogDraft(courseId.value, selectedOutlineFile.value, outlineController.signal)
+      if (outlineController.signal.aborted || !outlineImportDialogVisible.value) return
+      outlinePreview.value = buildImportedCatalogNodes(response.data)
+      if (!outlinePreview.value.length) showTeacherToast?.('未识别到有效目录，请检查大纲。')
       return
     }
-
+    const importedNodes = outlinePreview.value
     catalogNodes.value.push(...importedNodes)
     selectedNodeId.value = importedNodes[0]?.id ?? null
     await persistCatalogNodes()
+    await loadCatalogNodes()
     outlineImportDialogVisible.value = false
     outlineFileList.value = []
     selectedOutlineFile.value = null
@@ -532,9 +485,8 @@ const confirmOutlineImport = async () => {
     showTeacherToast?.(`已识别并导入 ${importedNodes.length} 个目录节点`)
   } catch (error: unknown) {
     catalogNodes.value = previousNodes
-    const status = (error as { response?: { status?: number } })?.response?.status
-    if (status === 404) {
-      showTeacherToast?.('AI 目录识别接口未生效，请重启后端服务后重试')
+    if (outlineController?.signal.aborted) {
+      showTeacherToast?.('已取消生成，原有目录未变更。')
       return
     }
     const backendMessage =
@@ -543,6 +495,7 @@ const confirmOutlineImport = async () => {
       '大纲导入失败，请重试'
     showTeacherToast?.(backendMessage)
   } finally {
+    outlineController = undefined
     outlineImporting.value = false
   }
 }
@@ -617,14 +570,14 @@ const goCourseHome = () => {
 <template>
   <div class="course-catalog-page">
     <div class="page-heading">
-      <button type="button" class="breadcrumb-link" @click="goBackCourses">课程管理</button>
+      <button type="button" class="breadcrumb-link" @click="goBackCourses">课程建设</button>
       <span>/</span>
       <button type="button" class="breadcrumb-title" @click="goCourseHome">{{ courseName }}</button>
       <span>/</span>
       <h1 class="page-title">课程目录</h1>
     </div>
 
-    <el-card class="catalog-toolbar-card" shadow="never">
+    <el-card v-if="canEdit" class="catalog-toolbar-card" shadow="never">
       <div class="catalog-toolbar">
         <el-button type="primary" :icon="Upload" @click="openOutlineImportDialog">从大纲导入</el-button>
         <el-button :icon="Plus" @click="openCreateNodeDialog">新增章节</el-button>
@@ -651,7 +604,7 @@ const goCourseHome = () => {
     <div class="catalog-workspace">
       <el-card class="catalog-tree-card" shadow="never">
         <div class="panel-title-row">
-          <h2>目录树</h2>
+          <h2>章节</h2>
           <span>共 {{ currentNodes.length }} 个节点</span>
         </div>
 
@@ -700,7 +653,6 @@ const goCourseHome = () => {
         <template v-if="selectedDetail">
           <div class="detail-header">
             <div class="detail-title-area">
-              <span class="detail-eyebrow">当前节点</span>
               <el-input v-if="isEditingDetail" v-model="editableTitle" class="detail-title-input" />
               <h2 v-else>{{ selectedDetail.title }}</h2>
             </div>
@@ -710,30 +662,32 @@ const goCourseHome = () => {
                 <el-button type="primary" :loading="catalogSaving" @click="saveInlineEdit">保存</el-button>
               </template>
               <template v-else>
-                <el-button :icon="Edit" @click="startInlineEdit">编辑节点</el-button>
-                <el-button :type="selectedDetail.published ? 'warning' : 'primary'" :loading="catalogSaving" @click="toggleSelectedPublishStatus">
+                <el-button v-if="canEdit" :loading="catalogSaving" @click="move(-1)">上移</el-button>
+                <el-button v-if="canEdit" :disabled="catalogSaving" @click="move(1)">下移</el-button>
+                <el-button v-if="canEdit" :icon="Edit" @click="startInlineEdit">编辑节点</el-button>
+                <el-button v-if="canEdit" :type="selectedDetail.published ? 'warning' : 'primary'" :loading="catalogSaving" @click="toggleSelectedPublishStatus">
                   {{ selectedDetail.published ? '撤销发布' : '发布' }}
                 </el-button>
               </template>
             </div>
           </div>
           <section class="detail-section">
-            <h3>关联资源</h3>
+            <h3>关联资源<span v-if="selectedDetail.resources.length" class="item-count">{{ selectedDetail.resources.length }}</span></h3>
             <div class="tag-list">
               <span v-for="item in selectedDetail.resources" :key="item">{{ item }}</span>
-              <span v-if="!selectedDetail.resources.length" class="empty-tag">暂无关联资源</span>
+              <span v-if="!selectedDetail.resources.length" class="empty-tag">暂无</span>
             </div>
           </section>
           <section class="detail-section">
-            <h3>关联任务</h3>
+            <h3>关联任务<span v-if="selectedDetail.tasks.length" class="item-count">{{ selectedDetail.tasks.length }}</span></h3>
             <div class="tag-list task-list">
               <span v-for="item in selectedDetail.tasks" :key="item">{{ item }}</span>
-              <span v-if="!selectedDetail.tasks.length" class="empty-tag">暂无关联任务</span>
+              <span v-if="!selectedDetail.tasks.length" class="empty-tag">暂无</span>
             </div>
           </section>
           <section class="detail-section">
             <div class="section-title-row">
-              <h3>关联知识点</h3>
+              <h3>关联知识点<span v-if="selectedDetail.knowledgePoints.length" class="item-count">{{ selectedDetail.knowledgePoints.length }}</span></h3>
               <el-button
                 v-if="isEditingDetail && !isAddingKnowledgePoint"
                 plain
@@ -745,85 +699,66 @@ const goCourseHome = () => {
                 添加
               </el-button>
             </div>
-            <div class="knowledge-list">
+            <div v-if="knowledgeError" role="alert">{{ knowledgeError }} <el-button link type="primary" @click="refreshKnowledge">重试</el-button></div>
+            <div v-else class="knowledge-list">
               <el-tag
                 v-for="item in selectedDetail.knowledgePoints"
-                :key="item"
-                :closable="isEditingDetail"
+                :key="item.id"
                 disable-transitions
-                @close="removeKnowledgePoint(item)"
+                :title="chapterTitle(item.catalogNodeId) + ' · ' + item.nodeCode"
               >
-                {{ item }}
+                {{ item.nodeName }}
               </el-tag>
-              <span v-if="!selectedDetail.knowledgePoints.length && !isEditingDetail" class="empty-tag">暂无关联知识点</span>
+              <span v-if="!selectedDetail.knowledgePoints.length && !isEditingDetail" class="empty-tag">暂无</span>
             </div>
             <div v-if="isEditingDetail && isAddingKnowledgePoint" class="knowledge-add-row">
-              <el-select
-                v-model="newKnowledgePoint"
-                filterable
-                allow-create
-                default-first-option
-                size="small"
-                placeholder="选择已有知识点或输入新知识点"
-              >
-                <el-option v-for="node in knowledgeCandidateOptions" :key="node.id" :label="node.name + ' · ' + node.chapter" :value="node.name" />
-              </el-select>
-              <el-button size="small" type="primary" :loading="catalogSaving" @click="addKnowledgePoint">添加</el-button>
+              <KnowledgeTagInput v-model="newKnowledgePoint" :move-to="selectedDetail.id" placeholder="选择其他章节的知识点"
+                @created="isAddingKnowledgePoint = false" />
+              <el-button size="small" type="primary" :disabled="!newKnowledgePoint.length" :loading="catalogSaving" @click="addKnowledgePoint">移入本章</el-button>
               <el-button size="small" @click="isAddingKnowledgePoint = false">取消</el-button>
             </div>
-          </section>
-
-          <section class="detail-section">
-            <h3>学习统计</h3>
-            <div class="stats-grid">
-              <article>
-                <span>学习人数</span>
-                <strong>{{ selectedDetail.stats.learners }}</strong>
-                <em>人</em>
-              </article>
-              <article>
-                <span>完成率</span>
-                <strong>{{ selectedDetail.stats.completionRate }}</strong>
-                <em>%</em>
-              </article>
-              <article>
-                <span>平均学习时长</span>
-                <strong>{{ selectedDetail.stats.avgDuration }}</strong>
-              </article>
-            </div>
-            <p class="heat-note">视频热力提示：{{ selectedDetail.stats.videoHeat }}</p>
           </section>
         </template>
 
         <div v-else class="empty-detail">
           <el-icon><Document /></el-icon>
-          <p>当前课程还没有目录节点</p>
+          <p>暂无章节</p>
         </div>
       </el-card>
     </div>
 
-    <el-dialog v-model="outlineImportDialogVisible" title="从大纲导入" width="560px" class="catalog-form-dialog">
+    <el-dialog v-model="outlineImportDialogVisible" title="从大纲导入" width="560px" align-center :close-on-click-modal="false" :show-close="!outlineImporting" :close-on-press-escape="!outlineImporting" @closed="cancelOutline" class="catalog-form-dialog">
       <div class="catalog-import-panel">
-        <strong>上传课程大纲文件</strong>
-        <p>上传后会调用 AI 识别章节结构，并生成可继续手动调整的课程目录。</p>
+        <template v-if="outlinePreview.length">
+          <strong>目录预览 · {{ outlinePreview.length }} 个节点</strong>
+          <p>新章节暂不发布，已有目录不变。</p>
+          <div style="max-height: 42vh; overflow: auto">
+            <div v-for="row in outlinePreview" :key="row.code" :style="{padding: row.parentId ? '6px 22px' : '8px 0'}">
+              <b>{{ row.code }}　{{ row.title }}</b>
+              <p v-if="row.knowledgePoints?.length">{{ row.knowledgePoints.join(' · ') }}</p>
+            </div>
+          </div>
+        </template>
+        <template v-else>
         <el-upload
           v-model:file-list="outlineFileList"
           drag
           :auto-upload="false"
           :limit="1"
           accept=".doc,.docx,.pdf,.txt,.md"
-          :on-change="handleOutlineFileChange"
+          :on-change="handleOutlineFileChange" :on-remove="cancelOutline" :disabled="outlineImporting"
         >
           <el-icon class="upload-icon"><Upload /></el-icon>
-          <div class="el-upload__text">拖拽文件到此处，或点击选择文件</div>
+          <div class="el-upload__text">拖放或点击选择大纲文件</div>
           <template #tip>
-            <div class="el-upload__tip">支持 doc/docx/pdf/txt/md，识别后会追加到当前课程目录。</div>
+            <div class="el-upload__tip">支持可提取正文的 Word、PDF、TXT 和 Markdown，最大 6 MB。</div>
           </template>
         </el-upload>
+        </template>
       </div>
       <template #footer>
-        <el-button @click="outlineImportDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="outlineImporting" @click="confirmOutlineImport">导入</el-button>
+        <el-button :disabled="outlineImporting && outlinePreview.length > 0" @click="cancelOutline(); outlineImportDialogVisible = false">{{ outlineImporting ? '停止生成' : '取消' }}</el-button>
+        <el-button type="primary" :loading="outlineImporting" @click="confirmOutlineImport">{{ outlinePreview.length ? "确认追加" : "生成目录" }}</el-button>
       </template>
     </el-dialog>
 
@@ -869,9 +804,9 @@ const goCourseHome = () => {
 .course-catalog-page {
   min-height: calc(100vh - 56px);
   padding: 24px 28px 28px;
-  background: #f2f6fb;
+  background: #f5f7f8;
   box-sizing: border-box;
-  color: #14213d;
+  color: #20363e;
 }
 
 .page-heading {
@@ -889,32 +824,35 @@ const goCourseHome = () => {
   border: 0;
   padding: 0;
   background: transparent;
-  font-size: 24px;
-  font-weight: 700;
-  line-height: 1.2;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.3;
   letter-spacing: 0;
 }
 
-.page-title,
-.breadcrumb-title {
-  color: #14213d;
+.page-title {
+  color: #20363e;
 }
 
+.breadcrumb-title,
 .breadcrumb-link {
-  color: #2fb8aa;
+  font-size: 15px;
+  font-weight: 500;
+  color: #48616a;
   cursor: pointer;
 }
 
-.breadcrumb-title {
-  cursor: pointer;
+.breadcrumb-title:hover,
+.breadcrumb-link:hover {
+  color: var(--el-color-primary);
 }
 
 .catalog-toolbar-card,
 .catalog-tree-card,
 .catalog-detail-card {
-  border: 1px solid #e9eef6;
-  border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(36, 58, 95, 0.06);
+  border: 1px solid #e0e8e9;
+  border-radius: 10px;
+  box-shadow: none;
 }
 
 .catalog-toolbar-card {
@@ -941,10 +879,10 @@ const goCourseHome = () => {
 
 .catalog-toolbar :deep(.el-button--primary),
 .detail-header :deep(.el-button--primary) {
-  --el-button-bg-color: #2fb8aa;
-  --el-button-border-color: #2fb8aa;
-  --el-button-hover-bg-color: #26a79a;
-  --el-button-hover-border-color: #26a79a;
+  --el-button-bg-color: var(--el-color-primary);
+  --el-button-border-color: var(--el-color-primary);
+  --el-button-hover-bg-color: var(--el-color-primary-dark-2);
+  --el-button-hover-border-color: var(--el-color-primary-dark-2);
 }
 
 .catalog-workspace {
@@ -976,7 +914,7 @@ const goCourseHome = () => {
 
 .panel-title-row h2 {
   margin: 0;
-  color: #14213d;
+  color: #20363e;
   font-size: 18px;
 }
 
@@ -1052,7 +990,7 @@ const goCourseHome = () => {
 
 .node-main .el-icon {
   flex: 0 0 auto;
-  color: #2fb8aa;
+  color: var(--el-color-primary);
 }
 
 .node-status {
@@ -1106,30 +1044,32 @@ const goCourseHome = () => {
   box-shadow: 0 0 0 1px #dbe3ee inset;
 }
 
-.detail-eyebrow {
-  color: #64748b;
-  font-size: 13px;
-  font-weight: 700;
-}
-
 .detail-header h2 {
-  margin: 6px 0 0;
-  color: #14213d;
-  font-size: 22px;
+  margin: 0;
+  color: #20363e;
+  font-size: 19px;
   line-height: 1.25;
 }
 
 .detail-section {
-  margin: 18px 24px;
-  padding: 18px;
-  border: 1px solid #e6edf3;
-  border-radius: 8px;
-  background: #ffffff;
+  margin: 0 24px;
+  padding: 20px 0;
+}
+
+.detail-section + .detail-section {
+  border-top: 1px solid #e2eaea;
+}
+
+.item-count {
+  margin-left: 8px;
+  font-size: 14px;
+  color: #566b72;
+  font-weight: 500;
 }
 
 .detail-section h3 {
   margin: 0 0 14px;
-  color: #14213d;
+  color: #20363e;
   font-size: 16px;
 }
 .section-title-row {
@@ -1148,11 +1088,6 @@ const goCourseHome = () => {
   height: 28px;
   padding: 0 10px;
   border-radius: 5px;
-}
-
-.stats-grid {
-  display: grid;
-  gap: 14px;
 }
 
 .tag-list,
@@ -1193,58 +1128,18 @@ const goCourseHome = () => {
 }
 
 .knowledge-add-row {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
-.knowledge-add-row :deep(.el-input) {
-  width: 160px;
-}
-
-.empty-tag {
-  color: #94a3b8 !important;
-  background: #f8fafc !important;
-  border-color: #e2e8f0 !important;
-  font-weight: 500 !important;
-}
-
-.stats-grid {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-.stats-grid article {
-  min-height: 82px;
-  padding: 14px;
-  border-radius: 8px;
-  background: #f8fafc;
-  box-sizing: border-box;
-}
-
-.stats-grid span {
-  display: block;
-  margin-bottom: 8px;
-  color: #64748b;
-  font-size: 13px;
-}
-
-.stats-grid strong {
-  color: #14213d;
-  font-size: 26px;
-  line-height: 1;
-}
-
-.stats-grid em {
-  margin-left: 4px;
-  color: #64748b;
-  font-style: normal;
-}
-
-.heat-note {
-  margin: 14px 0 0;
-  color: #64748b;
-  font-size: 14px;
-  line-height: 1.7;
+.detail-section .empty-tag {
+  padding: 0;
+  color: #61747b;
+  background: transparent;
+  border: none;
+  font-weight: 400;
 }
 
 .empty-detail {
@@ -1268,7 +1163,7 @@ const goCourseHome = () => {
 .catalog-import-panel strong {
   display: block;
   margin-bottom: 8px;
-  color: #14213d;
+  color: #20363e;
   font-size: 16px;
 }
 
@@ -1286,7 +1181,7 @@ const goCourseHome = () => {
 
 .upload-icon {
   margin-bottom: 8px;
-  color: #2fb8aa;
+  color: var(--el-color-primary);
   font-size: 32px;
 }
 
@@ -1322,10 +1217,10 @@ const goCourseHome = () => {
 }
 
 :global(.catalog-form-dialog .el-button--primary) {
-  --el-button-bg-color: #2fb8aa;
-  --el-button-border-color: #2fb8aa;
-  --el-button-hover-bg-color: #26a79a;
-  --el-button-hover-border-color: #26a79a;
+  --el-button-bg-color: var(--el-color-primary);
+  --el-button-border-color: var(--el-color-primary);
+  --el-button-hover-bg-color: var(--el-color-primary-dark-2);
+  --el-button-hover-border-color: var(--el-color-primary-dark-2);
 }
 @media (max-width: 1180px) {
   .catalog-workspace {
@@ -1338,15 +1233,12 @@ const goCourseHome = () => {
     padding: 18px;
   }
 
-  .page-heading,
+  .page-heading { flex-wrap: wrap; }
+
   .detail-header,
   .catalog-toolbar {
     align-items: flex-start;
     flex-direction: column;
-  }
-
-  .stats-grid {
-    grid-template-columns: 1fr;
   }
 
   .catalog-toolbar :deep(.el-button),

@@ -31,14 +31,21 @@ class AiPaperGenerateServiceTest {
         ExamPaperRepository examPaperRepository = mock(ExamPaperRepository.class);
         ExamPaperQuestionRepository examPaperQuestionRepository = mock(ExamPaperQuestionRepository.class);
         AiPaperGenerateService service = new AiPaperGenerateService(
-                difyGatewayService,
+                TestAiRouter.router(difyGatewayService),
                 questionRepository,
                 questionKnowledgeRepository,
                 examPaperRepository,
                 examPaperQuestionRepository
         );
-        ReflectionTestUtils.setField(service, "difyBaseUrl", "http://localhost/v1");
-        ReflectionTestUtils.setField(service, "difyPaperGenerateWorkflowKey", "app-paper-key");
+        TestAiRouter.set(service, "dify.base-url", "http://localhost/v1");
+        ReflectionTestUtils.setField(service,"transactions",new org.springframework.transaction.support.TransactionTemplate(
+                mock(org.springframework.transaction.PlatformTransactionManager.class)));
+        ReflectionTestUtils.setField(service, "bindings", mock(KnowledgeBindingService.class));
+        ReflectionTestUtils.setField(service, "entityManager", mock(jakarta.persistence.EntityManager.class));
+        PaperKnowledgeService paperKnowledge = mock(PaperKnowledgeService.class);
+        when(paperKnowledge.snapshots(List.of(11L, 12L))).thenReturn(Map.of(11L, List.of(5L), 12L, List.of(6L)));
+        ReflectionTestUtils.setField(service, "paperKnowledge", paperKnowledge);
+        TestAiRouter.set(service, "dify.paper-generate-workflow-key", "app-paper-key");
 
         Question single = question(11L, "SINGLE", "EASY", "Python 中定义函数的关键字是？", "5");
         Question fill = question(12L, "FILL", "MEDIUM", "Python 列表下标从几开始？", "5");
@@ -85,6 +92,8 @@ class AiPaperGenerateServiceTest {
         assertThat(relationCaptor.getAllValues())
                 .extracting(ExamPaperQuestion::getQuestionId)
                 .containsExactly(11L, 12L);
+        assertThat(relationCaptor.getAllValues()).extracting(ExamPaperQuestion::getKnowledgeNodeIdsJson)
+                .containsExactly("[5]", "[6]");
     }
 
     private static Question question(Long id, String type, String difficulty, String stem, String score) {

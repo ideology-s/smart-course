@@ -58,7 +58,8 @@ class TaskControllerTest {
         LearningTask otherTeacherTask = task(2L, 20L, 3L, "其他老师任务");
 
         when(teachingClassRepository.findByTeacherIdAndDeletedFalse(2L)).thenReturn(List.of(teacherClass));
-        when(learningTaskRepository.findAll()).thenReturn(List.of(ownTask, otherTeacherTask));
+        ControllerSecurityFixtures.tasks(controller, learningTaskRepository, 2L, 8L);
+        when(learningTaskRepository.findByClassIdInAndDeletedFalse(List.of(10L))).thenReturn(List.of(ownTask, otherTeacherTask));
 
         ApiResponse<PageResult<LearningTask>> response = controller.listTasks(
                 "Bearer user-2",

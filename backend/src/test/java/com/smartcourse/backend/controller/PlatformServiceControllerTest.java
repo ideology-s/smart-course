@@ -78,8 +78,10 @@ class PlatformServiceControllerTest {
                 userRepository,
                 studentProfileRepository,
                 teacherProfileRepository,
+                mock(com.smartcourse.backend.service.FoundationDataService.class),
                 passwordEncoder,
-                verificationCodeService
+                verificationCodeService,
+                new com.smartcourse.backend.service.SessionTokens()
         );
 
         when(userRepository.findByUsernameAndDeletedFalse("s001")).thenReturn(Optional.empty());
@@ -100,14 +102,14 @@ class PlatformServiceControllerTest {
                 "s001",
                 null,
                 "student@example.com",
-                "123456",
+                "482910",
                 "pw",
                 "pw",
                 "Alice"
         )).getData();
 
-        assertThat(registered).containsEntry("token", "user-1");
-        verify(verificationCodeService).verifyAndConsume("student@example.com", "REGISTER", "123456");
+        assertThat(registered.get("token").toString()).matches("[a-zA-Z0-9_-]{43}");
+        verify(verificationCodeService).verifyAndConsume("student@example.com", "REGISTER", "482910");
 
         User loginUser = new User();
         loginUser.setId(1L);
@@ -131,7 +133,7 @@ class PlatformServiceControllerTest {
         when(studentProfileRepository.findByUserIdAndDeletedFalse(1L)).thenReturn(Optional.of(profile));
 
         Map<String, Object> loggedIn = controller.login(new com.smartcourse.backend.dto.ApiRequests.LoginRequest("s001", "pw")).getData();
-        assertThat(loggedIn).containsEntry("token", "user-1");
+        assertThat(loggedIn.get("token").toString()).matches("[a-zA-Z0-9_-]{43}");
         assertThat(loginUser.getLastLoginAt()).isNotNull();
 
         when(userRepository.findById(1L)).thenReturn(Optional.of(loginUser));
@@ -204,6 +206,7 @@ class PlatformServiceControllerTest {
         assertThat(thread).extracting(item -> item.get("id")).containsExactly(11L, 12L);
 
         when(messageRepository.findById(12L)).thenReturn(Optional.of(incoming));
+        ControllerSecurityFixtures.teacher(messageController, 1L, 10L);
         messageController.markAsRead(12L);
         assertThat(incoming.getIsRead()).isTrue();
 
@@ -247,6 +250,7 @@ class PlatformServiceControllerTest {
         assertThat(notificationController.getUnreadCount("Bearer user-1").getData()).containsEntry("count", 1L);
 
         when(notificationRepository.findById(20L)).thenReturn(Optional.of(notification));
+        ControllerSecurityFixtures.teacher(notificationController, 1L, 10L);
         notificationController.markAsRead(20L);
         assertThat(notification.getIsRead()).isTrue();
 
@@ -309,19 +313,13 @@ class PlatformServiceControllerTest {
         GradeItemRepository gradeItemRepository = mock(GradeItemRepository.class);
         KnowledgeNodeRepository knowledgeNodeRepository = mock(KnowledgeNodeRepository.class);
         AiLearningRecommendationService recommendationService = mock(AiLearningRecommendationService.class);
-        TeacherGradeController gradeController = new TeacherGradeController(
-                teachingClassRepository,
-                classStudentRepository,
-                userRepository,
-                studentProfileRepository,
-                learningTaskRepository,
-                taskSubmissionRepository,
-                examAttemptRepository,
-                gradeItemRepository,
-                knowledgeNodeRepository,
-                recommendationService
-        );
-        when(gradeItemRepository.findAll()).thenReturn(List.of(firstGrade, secondGrade));
+        TeacherGradeController gradeController = TeacherGradeControllerTest.adapter(teachingClassRepository,
+                classStudentRepository,userRepository,learningTaskRepository,gradeItemRepository,recommendationService);
+        for (var grade:List.of(firstGrade,secondGrade)) {
+            grade.setClassId(1L);
+            grade.setTotalScore(BigDecimal.valueOf(100));
+        }
+        when(gradeItemRepository.findByClassId(1L)).thenReturn(List.of(firstGrade, secondGrade));
 
         List<Map<String, Object>> classStats = gradeController.getClassStats("Bearer user-7").getData();
         assertThat(classStats).hasSize(1);
@@ -341,6 +339,8 @@ class PlatformServiceControllerTest {
         when(studentProfileRepository.findByUserIdAndDeletedFalse(10L)).thenReturn(Optional.of(profile));
         when(taskSubmissionRepository.findByTaskIdAndStudentId(100L, 10L)).thenReturn(Optional.of(submission));
 
+        when(classStudentRepository.findByClassIdAndDeletedFalse(1L)).thenReturn(List.of(firstStudent));
+        when(userRepository.findAllById(org.mockito.ArgumentMatchers.any())).thenReturn(List.of(user));
         List<Map<String, Object>> studentStats = gradeController.getStudentStats("Bearer user-7", 1L).getData();
         assertThat(studentStats).hasSize(1);
         assertThat(studentStats.get(0)).containsEntry("studentNo", "s010").containsEntry("risk", "normal");
@@ -392,7 +392,7 @@ class PlatformServiceControllerTest {
         registerRequest.school = "NEU";
         registerRequest.studentNo = "kb001";
         Map<String, Object> registered = userController.register(registerRequest).getData();
-        assertThat(registered).containsEntry("token", "kb-user-1");
+        assertThat(registered.get("token").toString()).hasSize(43);
         assertThatThrownBy(() -> {
             KbUserController.RegisterRequest bad = new KbUserController.RegisterRequest();
             bad.username = "kb-bad";
@@ -426,25 +426,34 @@ class PlatformServiceControllerTest {
         KbUserController.LoginRequest loginRequest = new KbUserController.LoginRequest();
         loginRequest.username = "kb001";
         loginRequest.password = "pw";
-        assertThat(userController.login(loginRequest).getData()).containsEntry("token", "kb-user-1");
+        assertThat(userController.login(loginRequest).getData()).containsKey("token").doesNotContainEntry("token",registered.get("token"));
         KbUserController.LoginRequest blankLogin = new KbUserController.LoginRequest();
         blankLogin.username = "";
         blankLogin.password = "";
         assertThatThrownBy(() -> userController.login(blankLogin)).isInstanceOf(BusinessException.class);
 
         when(userRepository.findById(1L)).thenReturn(Optional.of(kbUser));
-        assertThat(userController.me("Bearer kb-user-1").getData()).containsEntry("username", "kb001");
+        assertThat(userController.me("Bearer "+registered.get("token")).getData()).containsEntry("username", "kb001");
 
         KbUserController.UpdateProfileRequest updateRequest = new KbUserController.UpdateProfileRequest();
         updateRequest.realName = "Updated User";
         updateRequest.email = "kb@example.com";
         updateRequest.major = "CS";
-        Map<String, Object> updated = userController.updateProfile("Bearer kb-user-1", updateRequest).getData();
+        Map<String, Object> updated = userController.updateProfile("Bearer "+registered.get("token"), updateRequest).getData();
         assertThat(updated).containsEntry("realName", "Updated User").containsEntry("email", "kb@example.com");
 
         KbLearningTaskRepository taskRepository = mock(KbLearningTaskRepository.class);
         KbTaskSubmissionRepository submissionRepository = mock(KbTaskSubmissionRepository.class);
-        KbTaskController taskController = new KbTaskController(taskRepository, submissionRepository);
+        var kbAccess = mock(com.smartcourse.backend.service.ClassAccess.class);
+        var kbGroup = new com.smartcourse.backend.entity.TeachingClass();
+        kbGroup.setTeacherId(2L);
+        when(kbAccess.manage(1L)).thenReturn(kbGroup);
+        when(kbAccess.read(1L)).thenReturn(kbGroup);
+        when(kbAccess.isTeacher()).thenReturn(true);
+        when(kbAccess.teacherId()).thenReturn(2L);
+        when(kbAccess.classIds()).thenReturn(java.util.Set.of(1L));
+        when(kbAccess.self(5L)).thenReturn(5L);
+        KbTaskController taskController = new KbTaskController(taskRepository, submissionRepository, kbAccess);
 
         when(taskRepository.save(any(KbLearningTask.class))).thenAnswer(invocation -> {
             KbLearningTask task = invocation.getArgument(0);
@@ -488,8 +497,12 @@ class PlatformServiceControllerTest {
         ));
         assertThat(task.getTaskTitle()).isEqualTo("KB Task updated");
 
+        assertThatThrownBy(() -> taskController.submitTask(10L, new com.smartcourse.backend.dto.ApiRequests.SubmitTaskRequest(
+                5L, "answer", null, null))).isInstanceOf(com.smartcourse.backend.common.BusinessException.class);
+        task.setStatus("PUBLISHED");
+        task.setStartAt(LocalDateTime.now().minusSeconds(1));
         KbTaskSubmission submitted = taskController.submitTask(10L, new com.smartcourse.backend.dto.ApiRequests.SubmitTaskRequest(
-                5L, "answer", "/a.txt", "a.txt"
+                5L, "answer", "/uploads/users/5/2026/12/0123456789abcdef0123456789abcdef.txt", "a.txt"
         )).getData();
         assertThat(submitted.getStatus()).isEqualTo("SUBMITTED");
 
@@ -497,8 +510,11 @@ class PlatformServiceControllerTest {
         assertThat(taskController.listSubmissions(10L).getData()).containsExactly(submitted);
 
         when(submissionRepository.findById(20L)).thenReturn(Optional.of(submitted));
+        assertThatThrownBy(() -> taskController.gradeSubmission(20L,
+                new com.smartcourse.backend.dto.ApiRequests.GradeSubmissionRequest(new BigDecimal("88"), "good", 2L)))
+                .isInstanceOf(com.smartcourse.backend.common.BusinessException.class);
         taskController.gradeSubmission(20L, new com.smartcourse.backend.dto.ApiRequests.GradeSubmissionRequest(
-                new BigDecimal("88"), "good", 2L
+                new BigDecimal("78"), "good", 2L
         ));
         assertThat(submitted.getStatus()).isEqualTo("GRADED");
 
@@ -527,7 +543,7 @@ class PlatformServiceControllerTest {
         assertThatThrownBy(() -> mailMissing.sendCode("mail@example.com", "REGISTER"))
                 .isInstanceOf(BusinessException.class);
 
-        AiChatService aiChatService = new AiChatService(mock(DifyGatewayService.class));
+        AiChatService aiChatService = new AiChatService(com.smartcourse.backend.service.TestAiRouter.router(mock(DifyGatewayService.class)));
         assertThatThrownBy(() -> aiChatService.chat("hello", null)).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> aiChatService.generateKnowledgeGraphDraft("context")).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> aiChatService.chatStream("hello", null, chunk -> { })).isInstanceOf(BusinessException.class);
@@ -572,6 +588,12 @@ class PlatformServiceControllerTest {
                 ```
                 """);
 
+        assertThatThrownBy(()->graphService.generateDraft(1L)).isInstanceOf(BusinessException.class);
+        when(mockedAi.generateKnowledgeGraphDraft(any(String.class))).thenReturn("""
+                {"nodes":[{"name":"Root","code":"N1","description":"root","difficulty":"EASY","level":0,"parentCode":null},
+                {"name":"Child","code":"N2","description":"child","difficulty":"MEDIUM","level":1,"parentCode":"N1"}],
+                "edges":[{"sourceCode":"N1","targetCode":"N2","relationType":"RELATED","weight":1}]}
+                """);
         AiKnowledgeGraphDraft draft = graphService.generateDraft(1L);
         assertThat(draft.nodes()).hasSize(2);
         assertThat(draft.nodes().get(0).level()).isZero();
@@ -624,6 +646,7 @@ class PlatformServiceControllerTest {
         ClassStudent relation = new ClassStudent();
         relation.setClassId(classId);
         relation.setStudentId(studentId);
+        relation.setStatus("ACTIVE");
         return relation;
     }
 

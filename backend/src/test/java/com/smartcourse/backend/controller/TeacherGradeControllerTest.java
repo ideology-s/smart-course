@@ -16,11 +16,38 @@ import com.smartcourse.backend.repository.TaskSubmissionRepository;
 import com.smartcourse.backend.repository.TeachingClassRepository;
 import com.smartcourse.backend.repository.UserRepository;
 import com.smartcourse.backend.service.AiLearningRecommendationService;
+import com.smartcourse.backend.service.ClassAccess;
+import com.smartcourse.backend.service.GradebookService;
+import com.smartcourse.backend.service.KnowledgeMasteryService;
+import static org.mockito.ArgumentMatchers.*;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.TypedQuery;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class TeacherGradeControllerTest {
+
+    @SuppressWarnings("unchecked")
+    static TeacherGradeController adapter(TeachingClassRepository classes, ClassStudentRepository members,
+            UserRepository users, LearningTaskRepository tasks, GradeItemRepository grades,
+            AiLearningRecommendationService ai) {
+        var access=mock(ClassAccess.class);
+        when(access.isTeacher()).thenReturn(true);
+        when(access.read(anyLong())).thenReturn(new TeachingClass());
+        var em=mock(EntityManager.class);
+        TypedQuery<GradebookService.Submission> work=mock(TypedQuery.class);
+        when(em.createQuery(anyString(),eq(GradebookService.Submission.class))).thenReturn(work);
+        when(work.setParameter(anyString(),any(Object.class))).thenReturn(work);
+        TypedQuery<com.smartcourse.backend.entity.StudentProfile> profiles=mock(TypedQuery.class);
+        when(em.createQuery(anyString(),eq(com.smartcourse.backend.entity.StudentProfile.class))).thenReturn(profiles);
+        when(profiles.setParameter(anyString(),any(Object.class))).thenReturn(profiles);
+        var book=new GradebookService(access,grades,tasks,members,users,em,null,null);
+        var mastery=mock(KnowledgeMasteryService.class);
+        when(mastery.export(any(),isNull(),isNull(),eq(false))).thenReturn(
+                new KnowledgeMasteryService.Export("",List.of(),List.of()));
+        return new TeacherGradeController(classes,tasks,ai,book,mastery);
+    }
 
     @Test
     void courseStatsIncludeCourseMetadataFromTeachingClass() {
@@ -34,18 +61,8 @@ class TeacherGradeControllerTest {
         GradeItemRepository gradeItemRepository = mock(GradeItemRepository.class);
         KnowledgeNodeRepository knowledgeNodeRepository = mock(KnowledgeNodeRepository.class);
         AiLearningRecommendationService aiLearningRecommendationService = mock(AiLearningRecommendationService.class);
-        TeacherGradeController controller = new TeacherGradeController(
-                teachingClassRepository,
-                classStudentRepository,
-                userRepository,
-                studentProfileRepository,
-                learningTaskRepository,
-                taskSubmissionRepository,
-                examAttemptRepository,
-                gradeItemRepository,
-                knowledgeNodeRepository,
-                aiLearningRecommendationService
-        );
+        TeacherGradeController controller = adapter(teachingClassRepository,classStudentRepository,
+                userRepository,learningTaskRepository,gradeItemRepository,aiLearningRecommendationService);
 
         TeachingClass teachingClass = new TeachingClass();
         teachingClass.setId(10L);

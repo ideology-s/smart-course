@@ -30,8 +30,10 @@ class AuthControllerTest {
                 userRepository,
                 studentProfileRepository,
                 teacherProfileRepository,
+                mock(com.smartcourse.backend.service.FoundationDataService.class),
                 passwordEncoder,
-                verificationCodeService
+                verificationCodeService,
+                new com.smartcourse.backend.service.SessionTokens()
         );
 
         User user = new User();

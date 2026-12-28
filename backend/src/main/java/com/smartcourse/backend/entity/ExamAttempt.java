@@ -23,6 +23,7 @@ public class ExamAttempt {
     @Column(name = "student_id", nullable = false)
     private Long studentId;
 
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
     @Column(name = "answer_json", columnDefinition = "json")
     private String answerJson;
 
@@ -43,6 +44,12 @@ public class ExamAttempt {
 
     @Column(name = "status", nullable = false, length = 32)
     private String status;
+
+    @Column(name="save_revision")
+    private Integer saveRevision;
+
+    public int getSaveRevision() { return saveRevision == null ? 0 : saveRevision; }
+    public void advanceRevision() { saveRevision = getSaveRevision() + 1; }
 
     public Long getId() {
         return id;
@@ -76,6 +83,7 @@ public class ExamAttempt {
         this.studentId = studentId;
     }
 
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     public String getAnswerJson() {
         return answerJson;
     }

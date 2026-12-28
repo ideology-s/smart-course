@@ -4,10 +4,36 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
 import java.math.BigDecimal;
+import java.util.List;
+import jakarta.persistence.Transient;
 
 @Entity
-@Table(name = "question")
+@Table(name = "question", uniqueConstraints = @jakarta.persistence.UniqueConstraint(
+        name = "uk_question_bank", columnNames = {"course_id","bank_code"}))
 public class Question extends BaseEntity {
+    @Transient private List<Long> knowledgeNodeIds = List.of();
+    @Transient private List<String> knowledgeNodeNames = List.of();
+    @Transient private List<Long> validKnowledgeNodeIds = List.of();
+    @Transient private List<Long> invalidKnowledgeNodeIds = List.of();
+
+    public List<Long> getKnowledgeNodeIds() { return knowledgeNodeIds; }
+    public List<String> getKnowledgeNodeNames() { return knowledgeNodeNames; }
+    public List<Long> getValidKnowledgeNodeIds() { return validKnowledgeNodeIds; }
+    public List<Long> getInvalidKnowledgeNodeIds() { return invalidKnowledgeNodeIds; }
+
+    public void displayKnowledge(List<Long> ids, List<String> names, List<Long> validIds, List<Long> invalidIds) {
+        knowledgeNodeIds = ids;
+        knowledgeNodeNames = names;
+        validKnowledgeNodeIds = validIds;
+        invalidKnowledgeNodeIds = invalidIds;
+    }
+
+    @Column(name = "course_id")
+    private Long courseId;
+
+    public Long getCourseId() { return courseId; }
+    public void setCourseId(Long courseId) { this.courseId = courseId; }
+
 
     @Column(name = "class_id")
     private Long classId;
@@ -21,9 +47,11 @@ public class Question extends BaseEntity {
     @Column(name = "stem", nullable = false, columnDefinition = "text")
     private String stem;
 
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
     @Column(name = "options_json", columnDefinition = "json")
     private String optionsJson;
 
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
     @Column(name = "answer_json", columnDefinition = "json")
     private String answerJson;
 
@@ -39,13 +67,20 @@ public class Question extends BaseEntity {
     @Column(name = "coding_language", length = 32)
     private String codingLanguage;
 
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
     @Column(name = "judge_config_json", columnDefinition = "json")
     private String judgeConfigJson;
 
     @Column(name = "status", nullable = false, length = 32)
     private String status;
 
-    @Column(name = "created_by", nullable = false)
+    @Column(name = "bank_code", length = 48)
+    private String bankCode;
+
+    public String getBankCode() { return bankCode; }
+    public void setBankCode(String bankCode) { this.bankCode = bankCode; }
+
+    @Column(name = "created_by")
     private Long createdBy;
 
     public Long getClassId() {

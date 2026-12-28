@@ -77,7 +77,10 @@ class QuestionControllerTest {
         otherTeacherQuestion.setCreatedBy(3L);
 
         when(teachingClassRepository.findByTeacherIdAndDeletedFalse(2L)).thenReturn(List.of(teacherClass));
-        when(questionRepository.findAll()).thenReturn(List.of(ownQuestion, otherTeacherQuestion));
+        ControllerSecurityFixtures.teacher(controller, 2L, 10L);
+        ControllerSecurityFixtures.bindings(controller, questionKnowledgeRepository);
+        when(questionRepository.pageForTeacher(org.mockito.ArgumentMatchers.eq(2L), any(), any(), any()))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(ownQuestion, otherTeacherQuestion)));
 
         ApiResponse<PageResult<Map<String, Object>>> response = controller.listQuestions(
                 "Bearer user-2",

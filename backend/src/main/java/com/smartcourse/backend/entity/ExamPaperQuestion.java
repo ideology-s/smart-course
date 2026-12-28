@@ -8,6 +8,16 @@ import java.math.BigDecimal;
 @Entity
 @Table(name = "exam_paper_question")
 public class ExamPaperQuestion {
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
+    @Column(name = "question_snapshot_json", columnDefinition = "json")
+    private String questionSnapshotJson;
+
+    public String getQuestionSnapshotJson() { return questionSnapshotJson; }
+
+    public void setQuestionSnapshotJson(String questionSnapshotJson) {
+        this.questionSnapshotJson = questionSnapshotJson;
+    }
 
     @jakarta.persistence.Id
     @jakarta.persistence.GeneratedValue(strategy = jakarta.persistence.GenerationType.IDENTITY)
@@ -24,6 +34,19 @@ public class ExamPaperQuestion {
 
     @Column(name = "sort_order", nullable = false)
     private Integer sortOrder;
+
+    /** SQL NULL denotes a legacy paper. Its historical knowledge coverage is unknown. */
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
+    @Column(name = "knowledge_node_ids_json", columnDefinition = "json")
+    private String knowledgeNodeIdsJson;
+
+    public String getKnowledgeNodeIdsJson() {
+        return knowledgeNodeIdsJson;
+    }
+
+    public void setKnowledgeNodeIdsJson(String knowledgeNodeIdsJson) {
+        this.knowledgeNodeIdsJson = knowledgeNodeIdsJson;
+    }
 
     public Long getId() {
         return id;

@@ -1,0 +1,69 @@
+/* Shared by both course workspaces, scoped to each layout. */
+.sidebar-header {
+  display: flex;
+  height: 56px;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px 0 20px;
+  white-space: nowrap;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #153637;
+  text-decoration: none;
+}
+.brand-text { font-size: 18px; font-weight: 700 }
+.collapse-toggle {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #566e75;
+}
+.collapse-toggle svg { width: 20px; height: 20px }
+.collapse-toggle svg.is-flipped { transform: rotate(180deg) }
+.sidebar-nav {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px 10px;
+}
+.nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 43px;
+  margin-bottom: 3px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 7px;
+  color: #40565f;
+  background: transparent;
+  text-decoration: none;
+  text-align: left;
+  font-size: 14px;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.nav-item-content { display: flex; width: 100%; align-items: center; gap: 12px }
+.nav-icon { display: inline-flex; color: #5b7279 }
+.nav-item:hover, .collapse-toggle:hover { background: #f0f6f5; color: #096459 }
+.nav-item.is-active { background: #def2ed; color: #065e55; font-weight: 600 }
+.nav-item:hover .nav-icon, .nav-item.is-active .nav-icon { color: inherit }
+.collapsed .sidebar-header { justify-content: center; padding: 0 }
+.collapsed .brand, .collapsed .nav-label { display: none }
+.collapsed .nav-item { padding: 0 }
+.collapsed .nav-item-content { justify-content: center }
+.collapsed .nav-badge { position: absolute; right: -4px; top: -3px }
+@media (prefers-reduced-motion: reduce) {
+  .nav-item, .app-sidebar, .teacher-sidebar { transition: none }
+}

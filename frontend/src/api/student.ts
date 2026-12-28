@@ -1,5 +1,9 @@
 import request from './request'
 
+function studentParams(classId?: number): [] | [{ params: { classId: number } }] {
+  return classId == null ? [] : [{ params: { classId } }]
+}
+
 export interface CourseOutline {
   course: {
     id: number
@@ -65,6 +69,7 @@ export interface StudentReport {
   completedTasks: number
   completionRate: number
   averageScore: number
+  studySeconds?: number
   studyHours: number
   totalResources: number
   gradedCount: number
@@ -73,6 +78,7 @@ export interface StudentReport {
 }
 
 export interface ContinueLearning {
+  asset?: string
   classId?: number
   videoId?: number
   courseName?: string
@@ -103,12 +109,12 @@ export function getResourceDetail(classId: number, resourceId: number) {
   return request.get<any, { code: number; data: ResourceDetail }>(`/api/student/courses/${classId}/resources/${resourceId}`)
 }
 
-export function getStudentReport() {
-  return request.get<any, { code: number; data: StudentReport }>('/api/student/report')
+export function getStudentReport(classId?: number) {
+  return request.get<any, { code: number; data: StudentReport }>('/api/student/report', ...studentParams(classId))
 }
 
-export function getContinueLearning() {
-  return request.get<any, { code: number; data: ContinueLearning }>('/api/student/continue-learning')
+export function getContinueLearning(classId?: number) {
+  return request.get<any, { code: number; data: ContinueLearning }>('/api/student/continue-learning', ...studentParams(classId))
 }
 
 export interface Reminder {
@@ -119,8 +125,8 @@ export interface Reminder {
   link: string
 }
 
-export function getStudentReminders() {
-  return request.get<any, { code: number; data: Reminder[] }>('/api/student/reminders')
+export function getStudentReminders(classId?: number) {
+  return request.get<any, { code: number; data: Reminder[] }>('/api/student/reminders', ...studentParams(classId))
 }
 
 export interface StudentContact {
@@ -130,19 +136,20 @@ export interface StudentContact {
   className: string
 }
 
-export function getStudentContacts() {
-  return request.get<any, { code: number; data: StudentContact[] }>('/api/student/contacts')
+export function getStudentContacts(classId?: number) {
+  return request.get<any, { code: number; data: StudentContact[] }>('/api/student/contacts', ...studentParams(classId))
 }
 
 export interface WeeklyOverview {
+  weeklyStudySeconds?: number
   weeklyStudyHours: number
   continuousStudyDays: number
   studyDaysThisWeek: number
   generatedAt: string
 }
 
-export function getWeeklyOverview() {
-  return request.get<any, { code: number; data: WeeklyOverview }>('/api/student/weekly-overview')
+export function getWeeklyOverview(classId?: number) {
+  return request.get<any, { code: number; data: WeeklyOverview }>('/api/student/weekly-overview', ...studentParams(classId))
 }
 
 export interface StudentTaskSummary {
@@ -161,7 +168,9 @@ export interface StudentTaskSummary {
   scoreComponent?: string
   allowLateSubmit?: boolean
   status: string
-  studentStatus: 'TODO' | 'SUBMITTED' | 'GRADED' | 'OVERDUE'
+  durationMinutes?: number
+  questionCount?: number
+  studentStatus: 'UPCOMING' | 'IN_PROGRESS' | 'TODO' | 'SUBMITTED' | 'GRADED' | 'OVERDUE'
   score?: number
   objectiveScore?: number
   subjectiveScore?: number
@@ -171,6 +180,6 @@ export interface StudentTaskSummary {
   courseInfo?: Record<string, unknown>
 }
 
-export function getStudentTasks() {
-  return request.get<any, { code: number; data: StudentTaskSummary[] }>('/api/student/tasks')
+export function getStudentTasks(classId?: number) {
+  return request.get<any, { code: number; data: StudentTaskSummary[] }>('/api/student/tasks', ...studentParams(classId))
 }
