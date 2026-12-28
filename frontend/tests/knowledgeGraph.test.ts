@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { mindMapLayout, topicHeight } from '../src/components/teacher/knowledge/mindMap'
 import { groupChapters, neighbors, nodeHeight, nodeLayout, nodeWidth, validateRelation } from '../src/components/teacher/knowledge/graph'
 import type { KnowledgeEdgeRecord, KnowledgeNodeRecord } from '../src/api/knowledge'
 import type { CourseChapter } from '../src/api/courses'
@@ -63,5 +64,50 @@ describe('teacher graph layout', () => {
     expect(validateRelation(links, 'CONTAINS', 4, 2)).toContain('父知识点')
     expect(validateRelation(links, 'RELATED', 2, 7)).toContain('已存在')
     expect(validateRelation(links, 'RELATED', 1, 3)).toBe('')
+  })
+})
+
+describe('chapter mind map', () => {
+  const chapter = nodes.slice(0, 10)
+  const tree = [2, 3, 4, 5, 6].map(id => link(id, 1, id, 'CONTAINS'))
+  tree.push(link(7, 7, 8, 'CONTAINS'))
+
+  it('uses containment only and keeps branches on the same side when collapsed', () => {
+    const map = mindMapLayout(chapter, tree)
+    expect(mindMapLayout(chapter, [...tree, link(8, 1, 2), link(9, 4, 10, 'RELATED')])).toEqual(map)
+    expect(map.points.filter(p => p.primary).map(p => p.node.id)).toEqual([1, 7, 9, 10])
+    expect(map.points.filter(p => p.left).map(p => p.node.id)).toEqual([1, 2, 3, 4, 5, 6])
+    const folded = mindMapLayout(chapter, tree, new Set([1]))
+    expect(folded.points.map(p => p.node.id)).toEqual([1, 7, 8, 9, 10])
+    for (const point of folded.points) {
+      expect(point.left).toBe(map.points.find(p => p.node.id === point.node.id)?.left)
+    }
+  })
+
+  it('accepts parent IDs, filtered ancestors and cycles without losing nodes', () => {
+    const byParent = chapter.map(node => ({ ...node, parentId: tree.find(e => e.targetNodeId === node.id)?.sourceNodeId }))
+    expect(mindMapLayout(byParent, []).points.filter(p => p.primary)).toHaveLength(4)
+    expect(mindMapLayout(byParent.slice(1), []).points.filter(p => p.primary)).toHaveLength(8)
+    const cyclic = [...tree, link(10, 3, 1, 'CONTAINS'), link(11, 8, 8, 'CONTAINS')]
+    const map = mindMapLayout(chapter, cyclic)
+    expect(new Set(map.points.map(p => p.node.id)).size).toBe(chapter.length)
+    expect(mindMapLayout([], []).points).toEqual([])
+  })
+
+  it('allocates an exclusive area to each topic, including on compact canvases', () => {
+    for (const edges of [tree, [], nodes.slice(1).map(n => link(n.id, n.id - 1, n.id, 'CONTAINS'))]) {
+      for (const compact of [false, true]) {
+        const map = mindMapLayout(nodes, edges, new Set(), compact)
+        for (const a of map.points) {
+          expect(a.x + map.origin).toBeGreaterThanOrEqual(0)
+          expect(a.x + map.origin + a.width).toBeLessThanOrEqual(map.width)
+          expect(a.y).toBeGreaterThanOrEqual(0)
+          expect(a.y + topicHeight).toBeLessThanOrEqual(map.height)
+          for (const b of map.points) {
+            if (a !== b) expect(a.x + a.width <= b.x || b.x + b.width <= a.x || Math.abs(a.y - b.y) >= topicHeight).toBe(true)
+          }
+        }
+      }
+    }
   })
 })

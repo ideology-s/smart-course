@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useListTable } from '../../composables/useListTable'
 import { computed, inject, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
@@ -123,6 +124,7 @@ const pagedStudents = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value
   return filteredStudents.value.slice(start, start + pageSize.value)
 })
+useListTable(pagedStudents)
 
 watch([searchKeyword, selectedMajor], () => {
   currentPage.value = 1
@@ -334,34 +336,30 @@ onMounted(fetchStudents)
 </script>
 
 <template>
-  <div class="student-page">
-    <h1 class="page-title">学生管理</h1>
+  <div class="sc-page list-page student-page">
+    <header class="sc-head"><h1>学生管理</h1></header>
 
-    <el-card class="filter-card" shadow="never">
-      <el-form class="filter-form" label-position="top">
-        <el-form-item label="学生信息">
-          <el-input
-            v-model="searchKeyword"
-            class="student-search"
-            placeholder="搜索姓名 / 学号 / 邮箱"
-            :prefix-icon="Search"
-            clearable
-            @keyup.enter="handleSearch"
-          />
-        </el-form-item>
-        <el-form-item label="专业">
-          <el-select v-model="selectedMajor" class="student-filter">
-            <el-option v-for="option in majorOptions" :key="option" :label="option" :value="option" />
-          </el-select>
-        </el-form-item>
+    <section class="sc-panel list-tools">
+      <div class="filter-form" role="search" aria-label="筛选学生">
+        <el-input aria-label="学生信息"
+          v-model="searchKeyword"
+          class="student-search"
+          placeholder="搜索姓名 / 学号 / 邮箱"
+          :prefix-icon="Search"
+          clearable
+          @keyup.enter="handleSearch"
+        />
+        <el-select aria-label="专业" v-model="selectedMajor" class="student-filter">
+          <el-option v-for="option in majorOptions" :key="option" :label="option === '全部' ? '全部专业' : option" :value="option" />
+        </el-select>
         <div class="filter-actions">
           <el-button type="primary" :icon="Search" @click="handleSearch">搜索</el-button>
           <el-button :icon="Refresh" @click="handleReset">重置</el-button>
         </div>
-      </el-form>
-    </el-card>
+      </div>
+    </section>
 
-    <el-card class="table-card" shadow="never">
+    <section class="sc-panel list-stack list-records">
       <div class="table-toolbar">
         <el-button type="primary" :icon="Plus" @click="openAddDialog">新增学生</el-button>
         <el-button :icon="Upload" @click="openStudentImportDialog">批量导入</el-button>
@@ -381,8 +379,9 @@ onMounted(fetchStudents)
         </el-button>
       </div>
 
-        <el-table
-        class="student-table"
+      <el-table
+        ref="listTable" height="100%" scrollbar-always-on
+        class="list-table student-table"
         :data="pagedStudents"
         v-loading="isLoading"
         :row-key="enrollmentKey"
@@ -397,7 +396,7 @@ onMounted(fetchStudents)
         </el-table-column>
         <el-table-column prop="major" label="专业" min-width="125" show-overflow-tooltip />
         <el-table-column prop="email" label="邮箱" min-width="155" show-overflow-tooltip />
-        <el-table-column label="操作" min-width="190" align="center" fixed="right">
+        <el-table-column label="操作" width="224" align="center" fixed="right">
           <template #default="{ row }">
             <div class="table-actions">
               <el-button plain type="primary" size="small" @click="openDetail(row)">详情</el-button>
@@ -412,20 +411,21 @@ onMounted(fetchStudents)
         </el-table-column>
       </el-table>
 
-      <div class="student-pagination">
+      <div class="list-footer student-pagination">
         <span class="total-text">{{ new Set(filteredStudents.map(row => row.id)).size }} 名学生 · {{ filteredStudents.length }} 条选课记录</span>
         <el-config-provider :locale="zhCn">
           <el-pagination
             v-model:current-page="currentPage"
             v-model:page-size="pageSize"
             background
+            :pager-count="5"
             layout="sizes, prev, pager, next, jumper"
             :total="filteredStudents.length"
             :page-sizes="[5, 10, 20, 50]"
           />
         </el-config-provider>
       </div>
-    </el-card>
+    </section>
 
     <el-dialog v-model="credentialsVisible" title="新账号初始密码" width="580px"
       :close-on-click-modal="false" :close-on-press-escape="false" destroy-on-close @closed="importCredentials = []">
@@ -574,86 +574,12 @@ onMounted(fetchStudents)
 </template>
 
 <style scoped>
-.student-page {
-  min-height: calc(100vh - 56px);
-  padding: 24px 28px 28px;
-  background: #f5f7f8;
-  box-sizing: border-box;
-  color: #20363e;
+.filter-form { grid-template-columns: minmax(0, 1fr) minmax(150px, .65fr) auto; }
+@media (max-width: 830px) {
+  .filter-form { grid-template-columns: minmax(0, 1fr) auto; }
+  .student-search { grid-column: 1 / -1; }
 }
 
-.page-title {
-  margin: 0 0 16px;
-  color: #20363e;
-  font-size: 22px;
-  font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: 0;
-}
-
-.filter-card,
-.table-card {
-  border: 1px solid #e0e8e9;
-  border-radius: 10px;
-  box-shadow: none;
-}
-
-.filter-card {
-  margin-bottom: 16px;
-}
-
-.filter-card :deep(.el-card__body) {
-  padding: 26px 28px;
-}
-
-.filter-form {
-  display: grid;
-  grid-template-columns: minmax(260px, 1fr) minmax(200px, .7fr) auto;
-  align-items: end;
-  gap: 18px 24px;
-}
-
-.filter-form :deep(.el-form-item) {
-  margin-bottom: 0;
-}
-
-.filter-form :deep(.el-form-item__label) {
-  color: #20363e;
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.filter-form :deep(.el-input__wrapper),
-.filter-form :deep(.el-select__wrapper) {
-  min-height: 44px;
-  border-radius: 5px;
-  box-shadow: 0 0 0 1px #dce4f0 inset;
-}
-
-.student-search,
-.student-filter {
-  width: 100%;
-}
-
-.filter-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 14px;
-}
-
-.filter-actions :deep(.el-button),
-.table-toolbar :deep(.el-button) {
-  height: 44px;
-  border-radius: 5px;
-  font-weight: 700;
-}
-
-.filter-actions :deep(.el-button) {
-  width: 86px;
-}
-
-.filter-actions :deep(.el-button--primary),
-.table-toolbar :deep(.el-button--primary),
 .dialog-actions :deep(.el-button--primary),
 .student-pagination :deep(.el-pagination.is-background .el-pager li.is-active) {
   --el-button-bg-color: var(--el-color-primary);
@@ -693,41 +619,6 @@ onMounted(fetchStudents)
   color: var(--el-color-primary);
   font-size: 32px;
 }
-.table-card {
-  overflow: hidden;
-}
-
-.table-card :deep(.el-card__body) {
-  padding: 0;
-  overflow-x: auto;
-}
-
-.table-toolbar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 16px;
-  padding: 22px 24px;
-  border-bottom: 1px solid #edf1f7;
-}
-
-.table-toolbar :deep(.el-button) {
-  padding: 0 20px;
-}
-
-.student-table {
-  width: 100%;
-  min-width: 1280px;
-}
-
-.student-table :deep(.el-table__header th) {
-  height: 56px;
-  color: #20363e;
-  background: #fbfcff;
-  font-size: 15px;
-  font-weight: 700;
-}
-
 .student-table :deep(.el-table__row) {
   height: 64px;
 }
@@ -749,37 +640,6 @@ onMounted(fetchStudents)
   margin-left: 0;
   border-radius: 5px;
   font-weight: 700;
-}
-
-.student-pagination {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  padding: 24px 26px 26px;
-  border-top: 1px solid #edf1f7;
-}
-
-.total-text {
-  flex-shrink: 0;
-  color: #20363e;
-  font-size: 15px;
-}
-
-.student-pagination :deep(.el-pagination) {
-  --el-pagination-font-size: 14px;
-  --el-pagination-button-width: 36px;
-  --el-pagination-button-height: 36px;
-  --el-pagination-button-bg-color: #ffffff;
-  --el-pagination-hover-color: var(--el-color-primary);
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.student-pagination :deep(.el-select__wrapper),
-.student-pagination :deep(.el-input__wrapper) {
-  height: 36px;
-  min-height: 36px;
 }
 
 .detail-dialog-content {
@@ -889,50 +749,8 @@ onMounted(fetchStudents)
   width: 100%;
 }
 
-@media (max-width: 1280px) {
-  .filter-form {
-    grid-template-columns: repeat(2, minmax(220px, 1fr));
-  }
-
-  .filter-actions {
-    justify-content: flex-start;
-  }
-}
-
 @media (max-width: 760px) {
-  .student-page {
-    padding: 18px;
-  }
-
-  .filter-form {
-    grid-template-columns: 1fr;
-  }
-
-  .table-toolbar,
-  .student-pagination {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .table-toolbar {
-    padding: 18px;
-  }
-
-  .table-toolbar :deep(.el-button),
-  .filter-actions :deep(.el-button) {
-    width: 100%;
-    justify-content: center;
-  }
-
-  .filter-actions {
-    width: 100%;
-    flex-direction: column;
-  }
-
-  .student-pagination :deep(.el-pagination) {
-    justify-content: flex-start;
-  }
-
+  .filter-form { grid-template-columns: 1fr; }
   .detail-dialog-content,
   .detail-info-grid {
     grid-template-columns: 1fr;

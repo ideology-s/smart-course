@@ -2,7 +2,7 @@
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { ArrowRight, FullScreen, Minus, Plus, RefreshLeft, ScaleToOriginal } from '@element-plus/icons-vue'
 import type { KnowledgeNodeRecord as Node, KnowledgeEdgeRecord as Edge } from '../../../api/knowledge'
-import { useCourseKnowledge } from '../../../stores/knowledgeHub'
+import { mindMapLayout, rootWidth, topicHeight } from './mindMap'
 import { nodeLayout, nodeWidth, nodeHeight, relationNames, statusNames, type ChapterGroup, type Relation } from './graph'
 
 type Shading = Record<number,{ label:string; hint:string; color:string; ink:string }>
@@ -30,6 +30,28 @@ const emit = defineEmits<{
 }>()
 const surface = ref<HTMLElement>()
 const overview = computed(() => !props.selected && !props.chapter)
+const mapMode = ref(true)
+const compact = ref(false)
+const folded = ref(new Set<number>())
+const branchColors = ['#4082d4', '#0c9986', '#cf7c29', '#8764c6', '#ca617c', '#288faa']
+const branchColor = (i: number) => branchColors[i % branchColors.length]
+const chapterName = (name: string) => name.replace(/^第\s*\d+\s*章\s*/, '') || name
+const map = computed(() => !overview.value && !props.selected && mapMode.value
+  ? mindMapLayout(props.nodes, props.edges, folded.value, compact.value) : null)
+function nodeTitle(node: Node) {
+  return props.shading?.[node.id]?.hint ?? [node.nodeName, node.nodeCode, node.difficulty, node.description].filter(Boolean).join(' · ')
+}
+function toggleBranch(id: number) {
+  if (folded.value.has(id)) folded.value.delete(id)
+  else folded.value.add(id)
+}
+function reset() {
+  folded.value.clear()
+  mapMode.value = true
+  emit('reset')
+  fit(true)
+}
+watch(() => props.chapter, () => folded.value.clear())
 const box = { width: 246, height: 62, row: 80, gap: 70, root: 232 }
 const treeWidth = box.width * 2 + box.gap * 2 + box.root
 const treeRows = computed(() => Math.ceil(props.groups.length / 2))
@@ -42,30 +64,17 @@ const chapterPoints = computed(() => props.groups.map(({ chapter, count }, i) =>
   const mid = start + (left ? -1 : 1) * box.gap / 2
   const end = left ? box.width : x
   const targetY = y + box.height / 2
-  const path = `M${start} ${treeHeight.value / 2} C${mid} ${treeHeight.value / 2} ${mid} ${targetY} ${end} ${targetY}`
-  return { id: chapter.id, title: chapter.title, name: chapter.title.replace(/^第\s*\d+\s*章\s*/, '') || chapter.title, count, x, y, path }
+  const fromY = treeHeight.value / 2 + Math.max(-26, Math.min(26, (targetY - treeHeight.value / 2) * .13))
+  const path = `M${start} ${fromY} C${mid} ${fromY} ${mid} ${targetY} ${end} ${targetY}`
+  return { id: chapter.id, title: chapter.title, name: chapterName(chapter.title), count, x, y, path }
 }))
 
 const drawnEdges = computed(() => props.edges.filter(e => props.relations.includes(e.relationType as Relation)))
-const { byId } = useCourseKnowledge()
-const graph = computed(() => overview.value ? null
+const graph = computed(() => overview.value || map.value ? null
   : nodeLayout(props.nodes, props.selected ? drawnEdges.value : props.edges, props.selected))
 const paths = computed(() => graph.value?.paths.filter(({ edge }) => props.relations.includes(edge.relationType as Relation)))
-const chapterLinks = computed(() => {
-  const ids = new Set(props.nodes.map(n => n.id))
-  const links = new Map<number, Set<number>>()
-  if (props.selected || overview.value) return links
-  for (const e of drawnEdges.value) {
-    if (ids.has(e.sourceNodeId) === ids.has(e.targetNodeId)) continue
-    const [id, other] = ids.has(e.sourceNodeId) ? [e.sourceNodeId, e.targetNodeId] : [e.targetNodeId, e.sourceNodeId]
-    if (byId.value.get(id)?.catalogNodeId === byId.value.get(other)?.catalogNodeId) continue
-    if (!links.has(id)) links.set(id, new Set())
-    links.get(id)!.add(other)
-  }
-  return links
-})
-const width = computed(() => graph.value?.width ?? treeWidth)
-const height = computed(() => graph.value?.height ?? treeHeight.value)
+const width = computed(() => map.value?.width ?? graph.value?.width ?? treeWidth)
+const height = computed(() => map.value?.height ?? graph.value?.height ?? treeHeight.value)
 const scale = ref(1)
 const tx = ref(0)
 const ty = ref(0)
@@ -75,11 +84,10 @@ const transformPoint = (x: number, y: number) => ({ left: x + 'px', top: y + 'px
 function fit(initial = false) {
   const el = surface.value
   if (!el?.clientWidth || !el.clientHeight) return
-  const max = Math.min((el.clientWidth - 84) / width.value, (el.clientHeight - 46) / height.value, 1.24)
-  scale.value = Math.max(initial ? .82 : .05, Math.min(initial && !overview.value ? 1.1 : 1.24, max))
-  const focus = graph.value?.points.find(p => p.node.id === props.selected?.id)
-  const x = initial && focus && max < .82 ? focus.x + nodeWidth / 2 : width.value / 2
-  tx.value = el.clientWidth / 2 - x * scale.value
+  const padding = compact.value ? 48 : 64
+  const max = Math.min((el.clientWidth - padding) / width.value, (el.clientHeight - 32) / height.value)
+  scale.value = Math.max(.05, Math.min(initial && graph.value ? 1.1 : 1.24, max))
+  tx.value = (el.clientWidth - width.value * scale.value) / 2
   ty.value = (el.clientHeight - height.value * scale.value) / 2
 }
 function zoom(factor: number, event?: WheelEvent) {
@@ -118,7 +126,10 @@ function clear(event: PointerEvent) {
 }
 let observer: ResizeObserver
 onMounted(() => {
-  observer = new ResizeObserver(() => fit(true))
+  observer = new ResizeObserver(() => {
+    compact.value = (surface.value?.clientWidth ?? 0) < 1050
+    fit(true)
+  })
   observer.observe(surface.value!)
   window.addEventListener('pointerup', stop)
 })
@@ -126,7 +137,7 @@ onBeforeUnmount(() => {
   observer.disconnect()
   window.removeEventListener('pointerup', stop)
 })
-watch([graph, chapterPoints], () => { hovered.value = undefined; fit(true) }, { flush: 'post' })
+watch([graph, map, chapterPoints], () => { hovered.value = undefined; fit(true) }, { flush: 'post' })
 </script>
 
 <template>
@@ -142,9 +153,13 @@ watch([graph, chapterPoints], () => { hovered.value = undefined; fit(true) }, { 
         <template v-if="selected"><el-icon><ArrowRight /></el-icon><strong>邻接关系</strong></template>
       </nav>
       <strong v-else>课程总览</strong>
-      <div v-if="!overview" class="legend">
+      <div v-if="graph" class="legend">
         <button v-for="(name, type) in relationNames" :key="type" :aria-pressed="relations.includes(type)"
           :data-relation="type" @click="emit('toggle', type)"><i />{{ name }}</button>
+      </div>
+      <div v-if="chapter && !selected" class="map-switch" role="group" aria-label="章节视图">
+        <button :aria-pressed="mapMode" @click="mapMode = true">思维导图</button>
+        <button :aria-pressed="!mapMode" @click="mapMode = false">关系图</button>
       </div>
     </div>
     <div ref="surface" class="graph-canvas" :class="{ panning }" role="group" aria-label="课程知识图谱" title="拖动画布，滚轮缩放"
@@ -159,9 +174,16 @@ watch([graph, chapterPoints], () => { hovered.value = undefined; fit(true) }, { 
             </marker>
           </defs>
           <template v-if="overview">
-            <path v-for="point in chapterPoints" :key="point.id" :d="point.path" stroke-width="1.7"
-              :stroke="hovered === point.id ? '#087f72' : '#9fc7bf'" />
+            <path v-for="(point, i) in chapterPoints" :key="point.id" :d="point.path" stroke-width="2.3"
+              :stroke="branchColor(i)" :opacity="hovered && hovered !== point.id ? .35 : 1" />
           </template>
+          <g v-else-if="map" :transform="`translate(${map.origin} 0)`">
+            <g v-for="p in map.points" :key="p.node.id" :stroke="branchColor(p.branch)"
+              :stroke-width="p.primary ? 3 : 2" stroke-linecap="round">
+              <path :d="p.path" />
+              <path v-if="!p.primary && !p.hasChildren" :d="`M${p.x} ${p.y + topicHeight - 4} h${p.width}`" />
+            </g>
+          </g>
           <template v-else>
             <path v-for="{ edge, path } in paths" :key="edge.id" :d="path" :class="edge.relationType"
               :opacity="hovered && edge.sourceNodeId !== hovered && edge.targetNodeId !== hovered ? .18 : 1"
@@ -175,7 +197,7 @@ watch([graph, chapterPoints], () => { hovered.value = undefined; fit(true) }, { 
           </div>
           <button v-for="(point, i) in chapterPoints" :key="point.id" class="chapter" :class="{ shaded:chapterShading }"
             :title="chapterShading?.[point.id]?.hint ?? point.title"
-            :style="{ ...transformPoint(point.x, point.y), width: box.width + 'px', height: box.height + 'px', ...tone(chapterShading?.[point.id]) }"
+            :style="{ ...transformPoint(point.x, point.y), '--branch': branchColor(i), width: box.width + 'px', height: box.height + 'px', ...tone(chapterShading?.[point.id]) }"
             :aria-label="point.title" :data-graph-chapter="point.id" @click="emit('chapter', point.id)"
             @mouseenter="hovered = point.id" @mouseleave="hovered = undefined">
             <span class="ordinal">{{ String(i + 1).padStart(2, '0') }}</span>
@@ -183,20 +205,39 @@ watch([graph, chapterPoints], () => { hovered.value = undefined; fit(true) }, { 
             <el-icon><ArrowRight /></el-icon>
           </button>
         </template>
+        <template v-else-if="map">
+          <div class="course-root chapter-root" :style="{ ...transformPoint(map.origin, height / 2), width: rootWidth + 'px' }">
+            <strong :title="chapter">{{ chapterName(chapter ?? '') }}</strong>
+          </div>
+          <div v-for="p in map.points" :key="p.node.id" class="topic"
+            :style="{ ...transformPoint(map.origin + p.x, p.y), width: p.width + 'px', height: topicHeight + 'px', '--branch': branchColor(p.branch) }">
+            <button :data-node-id="p.node.id" class="graph-node map-node"
+              :class="{ leaf: !p.primary && !p.hasChildren, secondary: p.node.status !== 'CONFIRMED', shaded: shading }"
+              :style="tone(shading?.[p.node.id])"
+              :title="nodeTitle(p.node)"
+              @click="emit('select', p.node)">
+              <strong>{{ p.node.nodeName }}</strong>
+              <small v-if="shading?.[p.node.id]">{{ shading[p.node.id]?.label }}</small>
+              <small v-else-if="p.node.status !== 'CONFIRMED'">{{ statusNames[p.node.status] }}</small>
+            </button>
+            <button v-if="p.hasChildren" class="fold-branch" :class="{ left: p.left }"
+              :aria-expanded="!folded.has(p.node.id)"
+              :title="(folded.has(p.node.id) ? '展开' : '收起') + p.node.nodeName"
+              @click="toggleBranch(p.node.id)">
+              <el-icon><Plus v-if="folded.has(p.node.id)" /><Minus v-else /></el-icon>
+            </button>
+          </div>
+        </template>
         <template v-else>
           <button v-for="{ node, x, y } in graph?.points" :key="node.id" :data-node-id="node.id"
             class="graph-node" :class="{ current: selected?.id === node.id, secondary: node.status !== 'CONFIRMED', shaded:shading }"
-            :title="shading?.[node.id]?.hint ?? [node.nodeName, node.nodeCode, node.difficulty, node.description].filter(Boolean).join(' · ')"
+            :title="nodeTitle(node)"
             :style="{ ...transformPoint(x, y), width: nodeWidth + 'px', height: nodeHeight + 'px', ...tone(shading?.[node.id]) }"
             @click="emit('select', selected?.id === node.id ? undefined : node)"
             @mouseenter="hovered = node.id" @mouseleave="hovered = undefined">
             <strong>{{ node.nodeName }}</strong>
             <small v-if="shading?.[node.id]">{{ shading[node.id]?.label }}</small>
-            <small v-else><span>{{ node.nodeCode }}</span>
-              <span v-if="node.status !== 'CONFIRMED'">{{ statusNames[node.status] }}</span>
-              <span v-else-if="chapterLinks.has(node.id)" title="点击查看跨章节关联">跨章 {{ chapterLinks.get(node.id)?.size }}</span>
-              <span v-else>{{ node.difficulty }}</span>
-            </small>
+            <small v-else-if="node.status !== 'CONFIRMED'">{{ statusNames[node.status] }}</small>
           </button>
         </template>
       </div>
@@ -207,7 +248,7 @@ watch([graph, chapterPoints], () => { hovered.value = undefined; fit(true) }, { 
         <output>{{ Math.round(scale * 100) }}%</output>
         <button title="放大" aria-label="放大" @click="zoom(1 / .85)"><el-icon><Plus /></el-icon></button>
         <button title="适应画布" @click="fit()"><el-icon><ScaleToOriginal /></el-icon>适应画布</button>
-        <button title="恢复初始视图" @click="emit('reset'); fit(true)"><el-icon><RefreshLeft /></el-icon>复位</button>
+        <button title="恢复初始视图" @click="reset"><el-icon><RefreshLeft /></el-icon>复位</button>
         <button :title="expanded ? '退出全屏' : '扩大查看'" @click="emit('expand')">
           <el-icon><FullScreen /></el-icon>{{ expanded ? '退出全屏' : '全屏' }}
         </button>
@@ -219,15 +260,15 @@ watch([graph, chapterPoints], () => { hovered.value = undefined; fit(true) }, { 
 <style scoped>
 .graph-stage { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; container-type: inline-size }
 .graph-canvas { position: relative; overflow: hidden; touch-action: none; cursor: grab; user-select: none;
-  background-color: #f8fbfb; background-image: radial-gradient(#dce7e7 .85px, transparent 1px); background-size: 20px 20px }
-.plane, .plane svg, .plane button, .course-root { position: absolute; top: 0; left: 0 }
+  background-color: #fff; background-image: radial-gradient(#e4eaea .8px, transparent 1px); background-size: 22px 22px }
+.plane, .plane > svg, .plane button, .course-root, .topic { position: absolute; top: 0; left: 0 }
 .plane { transform-origin: 0 0 }
-.plane svg { overflow: visible; pointer-events: none }
+.plane > svg { overflow: visible; pointer-events: none }
 .panning, .panning button { cursor: grabbing }
 .CONTAINS { stroke: #9cabb4; stroke-width: 1.6 }
 .PREREQUISITE { stroke: #088373; stroke-width: 1.8 }
 .RELATED { stroke: #777fa8; stroke-width: 1.6; stroke-dasharray: 5 4 }
-button { color: inherit; border: 0; padding: 0; background: transparent }
+button { cursor: pointer; color: inherit; border: 0; padding: 0; background: transparent }
 .plane button, .course-root { border-radius: 9px; text-align: left; overflow: hidden }
 .plane button { background: white; border: 1.4px solid #b8d1cf; transition: border-color .15s, background-color .15s }
 .plane button:hover, .plane button:focus-visible { background: #edf9f6; border-color: var(--el-color-primary) }
@@ -235,19 +276,47 @@ button { color: inherit; border: 0; padding: 0; background: transparent }
 .course-root { transform: translateY(-50%); padding: 18px 12px; font-size: 16px; line-height: 1.5; text-align: center }
 .course-root span { display: block; margin-top: 5px; font-size: 13px; color: #e2f8f4 }
 .chapter { display: flex; align-items: center; padding: 0 10px 0 14px; gap: 11px }
-.chapter .ordinal { font-size: 20px; font-weight: 600; color: #08776c }
+.plane .chapter:not(.shaded) { border-color: color-mix(in srgb, var(--branch) 40%, white) }
+.plane .chapter:not(.shaded):hover { border-color: var(--branch); background: color-mix(in srgb, var(--branch) 7%, white) }
+.chapter .ordinal { font-size: 20px; font-weight: 600; color: color-mix(in srgb, var(--branch) 78%, black) }
 .chapter .label { flex: 1; min-width: 0 }
 .chapter .el-icon { color: #627d80; font-size: 13px }
 .plane strong { font-size: 15px; line-height: 19px; font-weight: 600; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
 .plane .chapter strong { font-size: 14px }
 .plane small { display: block; color: #5a7276; font-size: 12px; line-height: 16px; margin-top: 3px }
-.graph-node { padding: 3px 11px; display: flex; flex-direction: column; justify-content: center }
+.graph-node { padding: 3px 11px; display: flex; flex-direction: column; align-items: center; justify-content: center }
 .graph-node.secondary:not(.current) { background: #f4f6f6; border-style: dashed }
-.graph-node small { display: flex; gap: 8px; width: 100%; justify-content: space-between }
-.graph-node small span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
-.graph-node small span:last-child { flex-shrink: 0; color: #08776c }
-.graph-node.current small, .graph-node.current small span { color: #dcfaf3 }
+.graph-node.current small { color: #dcfaf3 }
+.plane .graph-node { text-align: center }
+.plane .chapter-root { padding: 19px 12px; background: #196f65; border-radius: 12px }
+.chapter-root strong { font-size: 19px; line-height: 1.45; text-wrap: balance }
+.plane .map-node { width: 100%; height: 100%; padding: 0 9px; border: 0; color: #1d343d }
+.map-node:not(.shaded) {
+  color: color-mix(in srgb, var(--branch) 55%, #0c1624);
+  background: color-mix(in srgb, var(--branch) 13%, white);
+}
+.plane .leaf:not(.shaded) { color: #203940; background: transparent; padding: 0 4px }
+.map-node strong { font-size: 16px; line-height: 20px; text-wrap: balance }
+.plane .leaf strong { font-weight: 500 }
+.map-node:is(.shaded, .secondary) strong { font-size: 14px; line-height: 16px }
+.map-node:is(.shaded, .secondary) small { margin: 0; line-height: 14px }
+.map-node.leaf.shaded { border-radius: 7px; padding: 0 4px 4px }
+.plane .map-node.secondary { border: 1px dashed var(--branch) }
+.plane .map-node:not(.shaded):hover { background: color-mix(in srgb, var(--branch) 20%, white) }
+.plane .map-node:focus-visible { outline: 2px solid var(--branch); outline-offset: 2px }
+.plane .fold-branch {
+  top: 50%; left: 100%; transform: translate(-50%, -50%); width: 24px; height: 24px;
+  display: grid; place-items: center; font-size: 14px; color: color-mix(in srgb, var(--branch) 78%, black);
+  border-radius: 50%; border: 1.5px solid var(--branch);
+}
+.plane .fold-branch.left { left: 0 }
+.plane .fold-branch:focus-visible { outline: 2px solid #203940; outline-offset: 2px }
+@media (pointer: coarse) {
+  .plane .fold-branch { overflow: visible }
+  .plane .fold-branch::after { content: ""; position: absolute; inset: -9px }
+}
+.plane .fold-branch:hover, .plane .fold-branch[aria-expanded="false"] { background: color-mix(in srgb, var(--branch) 80%, black); color: white }
 .scene-bar, nav, .zoom, .legend, .scene-bar button { display: flex; align-items: center }
 .scene-bar { padding: 6px 14px; min-height: 46px; gap: 8px; flex-wrap: wrap; justify-content: space-between;
   color: #536c73; font-size: 13px; border-bottom: 1px solid var(--kg-line) }
@@ -262,6 +331,9 @@ nav strong, nav button { max-width: 24ch; overflow: hidden; white-space: nowrap;
 .legend [data-relation="PREREQUISITE"] i::after { content: ""; position: absolute; right: -1px; top: -5px; border-block: 4px solid transparent; border-left: 6px solid #088373 }
 .legend [data-relation="RELATED"] i { border-top: 2px dashed #777fa8 }
 .legend button[aria-pressed="false"] { opacity: .55; text-decoration: line-through }
+.map-switch { display: flex; gap: 2px; background: #f0f4f4; border-radius: 6px; padding: 2px }
+.map-switch button { min-height: 28px; padding: 0 12px }
+.map-switch button[aria-pressed="true"] { color: #126b5e; background: white; box-shadow: 0 1px 3px #1937341a; font-weight: 600 }
 .bottom { border: 0; border-top: 1px solid var(--kg-line) }
 .zoom { margin-left: auto; flex-wrap: wrap }
 .zoom .el-icon { font-size: 15px }

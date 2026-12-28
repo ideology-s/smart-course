@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useListTable } from '../../composables/useListTable'
 import { computed, inject, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import * as echarts from 'echarts'
 import { useRoute, useRouter } from 'vue-router'
@@ -53,7 +54,8 @@ interface TeachingResource {
   courseName: string
   catalogId: number | null
   catalogName: string
-  visibleScope: string
+  className: string
+  semester: string
   uploader: string
   fileSize: string
   duration: string
@@ -96,6 +98,7 @@ const selectedKnowledge = ref<number[]>([])
 watch(() => route.query.knowledgeNodeId, value => { selectedKnowledge.value = queryKnowledgeIds(value) }, { immediate: true })
 
 function mapCourseResource(item: CourseResource | CourseVideo): TeachingResource {
+  const cls = teaching.classes.find(c => c.id === item.classId)
   const standaloneVideo = 'title' in item
   const resource = 'resourceTitle' in item ? item : undefined
   const type = normalizeResourceType(resource?.resourceType ?? 'VIDEO', item.fileName || '', item.mimeType || '')
@@ -115,7 +118,8 @@ function mapCourseResource(item: CourseResource | CourseVideo): TeachingResource
     courseName: teaching.course!.courseName,
     catalogId: resource?.catalogNodeId ?? null,
     catalogName: (standaloneVideo ? item.chapterTitle : catalog?.label) || '未关联目录',
-    visibleScope: classLabel(item.classId),
+    className: cls?.className || '未关联教学班',
+    semester: cls?.semester || '—',
     uploader: resource?.uploaderName || (item.uploaderId === userStore.state.user?.id ? userStore.state.user?.realName || '本人' : '未注明'),
     fileSize: formatSizeFromBytes(item.fileSize),
     duration: item.durationSeconds ? formatDuration(item.durationSeconds) : '',
@@ -330,6 +334,7 @@ const pagedResources = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value
   return filteredResources.value.slice(start, start + pageSize.value)
 })
+useListTable(pagedResources)
 watch([keyword, selectedCatalogId, selectedKnowledge, selectedType, pageSize], () => { currentPage.value = 1 })
 watch(totalCount, total => { currentPage.value = Math.min(currentPage.value, Math.max(1, Math.ceil(total / pageSize.value))) })
 
@@ -947,14 +952,15 @@ const batchDelete = async () => {
   await loadResources()
 }
 const exportResources = () => {
-  const headers = ['资源名称', '文件名', '类型', '所属课程', '关联目录', '可见范围', '知识点', '允许下载', '上传者', '上传时间']
+  const headers = ['资源名称', '文件名', '类型', '所属课程', '关联目录', '教学班', '学期', '知识点', '允许下载', '上传者', '上传时间']
   const rows = filteredResources.value.map((item) => [
     item.title,
     item.fileName,
     typeMeta[item.type].label,
     item.courseName,
     item.catalogName,
-    item.visibleScope,
+    item.className,
+    item.semester,
     knowledgeNames(item.knowledgeNodeIds).join('、'),
     item.downloadEnabled ? '是' : '否',
     item.uploader,
@@ -979,40 +985,32 @@ const resetFilters = () => {
 }
 </script>
 <template>
-  <div class="resource-page">
-    <h1 class="page-title">教学资源</h1>
+  <div class="sc-page list-page resource-page">
+    <header class="sc-head"><h1>教学资源</h1></header>
 
 
     <KnowledgeScopeHint v-if="route.query.knowledgeNodeId && selectedKnowledge.length" />
-    <el-card class="filter-card" shadow="never">
-      <el-form class="filter-form" label-position="top">
-        <el-form-item label="资源信息">
-          <el-input v-model="keyword" class="resource-search" placeholder="搜索资源名称 / 文件名 / 上传者" clearable>
-            <template #prefix><el-icon><Search /></el-icon></template>
-          </el-input>
-        </el-form-item>
-        <el-form-item label="课程目录">
-          <el-select v-model="selectedCatalogId" class="resource-filter">
-            <el-option label="全部目录" value="全部目录" />
-            <el-option v-for="node in catalogOptions" :key="node.id" :label="node.label" :value="node.id" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="知识点（匹配任一）">
-          <KnowledgeTagInput v-model="selectedKnowledge" compact :chapter-id="typeof selectedCatalogId === 'number' ? selectedCatalogId : null" />
-        </el-form-item>
-        <el-form-item label="资源类型">
-          <el-select v-model="selectedType" class="resource-filter">
-            <el-option v-for="item in typeOptions" :key="item.value" :label="item.label" :value="item.value" />
-          </el-select>
-        </el-form-item>
+    <section class="sc-panel list-tools">
+      <div class="filter-form" role="search" aria-label="筛选资源">
+        <el-input aria-label="资源信息" v-model="keyword" class="resource-search" placeholder="搜索资源名称 / 文件名 / 上传者" clearable>
+          <template #prefix><el-icon><Search /></el-icon></template>
+        </el-input>
+        <el-select aria-label="课程目录" v-model="selectedCatalogId" class="resource-filter">
+          <el-option label="全部目录" value="全部目录" />
+          <el-option v-for="node in catalogOptions" :key="node.id" :label="node.label" :value="node.id" />
+        </el-select>
+        <KnowledgeTagInput title="匹配任一知识点" v-model="selectedKnowledge" compact :chapter-id="typeof selectedCatalogId === 'number' ? selectedCatalogId : null" />
+        <el-select aria-label="资源类型" v-model="selectedType" class="resource-filter">
+          <el-option v-for="item in typeOptions" :key="item.value" :label="item.label" :value="item.value" />
+        </el-select>
         <div class="filter-actions">
           <el-button type="primary" :loading="loading" @click="loadResources">刷新</el-button>
           <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
         </div>
-      </el-form>
-    </el-card>
+      </div>
+    </section>
 
-    <el-card class="table-card" shadow="never">
+    <section class="sc-panel list-stack list-records">
       <div class="table-toolbar">
         <el-button type="primary" :icon="Plus" @click="openUploadDialog" :disabled="loading">上传资源</el-button>
         <el-button :icon="Upload" @click="openBatchDialog" :disabled="loading">批量上传</el-button>
@@ -1033,7 +1031,8 @@ const resetFilters = () => {
       </div>
 
       <el-table
-        class="resource-table"
+        ref="listTable" height="100%" scrollbar-always-on
+        class="list-table resource-table"
         :data="pagedResources"
         row-key="key"
         v-loading="loading"
@@ -1041,26 +1040,27 @@ const resetFilters = () => {
         empty-text="暂无资源数据"
         @selection-change="selectedRows = $event"
       >
-        <el-table-column type="selection" :selectable="isResource" width="54" align="center" />
-        <el-table-column label="资源名称" min-width="220">
+        <el-table-column type="selection" :selectable="isResource" width="44" align="center" />
+        <el-table-column label="资源名称" min-width="142">
           <template #default="{ row }">
             <div class="resource-title-cell" :title="row.fileName">
               <strong>{{ row.title }}</strong>
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="类型" width="92">
+        <el-table-column label="类型" width="76">
           <template #default="{ row }">
             <span class="type-chip" :class="getTypeMeta(row.type).className">{{ getTypeMeta(row.type).label }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="关联目录" min-width="190">
+        <el-table-column label="关联目录" min-width="138">
           <template #default="{ row }">
             <span :class="{ muted: row.catalogName === '未关联目录' }">{{ row.catalogName }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="visibleScope" label="教学班 · 学期" min-width="180" />
-        <el-table-column label="知识点" min-width="170">
+        <el-table-column prop="className" label="教学班" min-width="170" show-overflow-tooltip />
+        <el-table-column prop="semester" label="学期" width="110" show-overflow-tooltip />
+        <el-table-column label="知识点" min-width="136">
           <template #default="{ row }">
             <div class="knowledge-mini-list">
               <span v-for="(point, i) in knowledgeNames(row.knowledgeNodeIds.slice(0, 2))" :key="row.knowledgeNodeIds[i]">{{ point }}</span>
@@ -1069,8 +1069,8 @@ const resetFilters = () => {
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="uploadTime" label="上传时间" width="150" />
-        <el-table-column label="操作" min-width="260" align="center" fixed="right">
+        <el-table-column prop="uploadTime" label="上传时间" width="146" />
+        <el-table-column label="操作" width="210" align="center" fixed="right">
           <template #default="{ row }">
             <el-button v-if="row.standaloneVideo" plain type="primary" size="small" @click="editVideoTags(row)">管理视频知识点</el-button>
             <div v-else class="table-actions">
@@ -1087,23 +1087,24 @@ const resetFilters = () => {
         </el-table-column>
       </el-table>
 
-      <div class="resource-pagination">
+      <div class="list-footer resource-pagination">
         <span class="total-text">共 {{ totalCount }} 条</span>
         <el-config-provider :locale="zhCn">
           <el-pagination
             v-model:current-page="currentPage"
             v-model:page-size="pageSize"
             background
+            :pager-count="5"
             layout="sizes, prev, pager, next, jumper"
             :total="totalCount"
             :page-sizes="[5, 10, 20, 50]"
           />
         </el-config-provider>
       </div>
-    </el-card>
+    </section>
 
     <el-dialog v-model="videoDialogVisible" title="管理视频知识点" width="min(600px, 94vw)">
-      <p>{{ videoTarget?.title }} · {{ videoTarget?.visibleScope }}</p>
+      <p>{{ videoTarget?.title }} · {{ videoTarget?.className }}</p>
       <KnowledgeTagInput v-model="videoTags" />
       <template #footer>
         <el-button @click="videoDialogVisible = false">取消</el-button>
@@ -1190,7 +1191,8 @@ const resetFilters = () => {
             <el-option v-for="item in typeOptions.slice(1).filter(t => t.value !== 'LINK')" :key="item.value" :label="item.label" :value="item.value" />
           </el-select>
         </el-form-item>
-        <el-form-item label="教学班">{{ activeResource?.visibleScope }}</el-form-item>
+        <el-form-item label="教学班">{{ activeResource?.className }}</el-form-item>
+        <el-form-item label="学期">{{ activeResource?.semester }}</el-form-item>
         <el-form-item label="知识点" class="form-full-row"><div class="knowledge-input-row"><KnowledgeTagInput v-model="editForm.knowledgeNodeIds" :chapter-id="editForm.catalogId" :disabled="!detailEditing" /><el-button :loading="aiRecognizing" :disabled="!detailEditing" @click="recognizeKnowledgeForForm(editForm, activeResource)">按标题匹配</el-button></div></el-form-item>
         <el-form-item label="允许下载"><el-switch v-model="editForm.downloadEnabled" active-text="允许" inactive-text="仅预览" :disabled="!detailEditing" /></el-form-item>
       </el-form>
@@ -1362,57 +1364,12 @@ const resetFilters = () => {
   </div>
 </template>
 <style scoped>
-.resource-page {
-  min-height: calc(100vh - 56px);
-  padding: 24px 28px 28px;
-  background: #f5f7f8;
-  box-sizing: border-box;
-  color: #20363e;
+.filter-form { grid-template-columns: 1.25fr 1fr 1fr minmax(115px, .65fr) auto; }
+@media (max-width: 1120px) {
+  .filter-form { grid-template-columns: 1fr 1fr auto; }
+  .resource-search { grid-column: span 2; }
 }
 
-.page-title {
-  margin: 0 0 16px;
-  color: #20363e;
-  font-size: 22px;
-  font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: 0;
-}
-
-.filter-card,
-.table-card {
-  border: 1px solid #e0e8e9;
-  border-radius: 10px;
-  box-shadow: none;
-}
-
-.filter-card {
-  margin-bottom: 16px;
-}
-
-.filter-card :deep(.el-card__body) {
-  padding: 26px 28px;
-}
-
-.filter-form {
-  display: grid;
-  grid-template-columns: minmax(200px, 1.2fr) repeat(2, minmax(150px, 1fr)) minmax(122px, .7fr) auto;
-  align-items: end;
-  gap: 18px 24px;
-}
-
-.filter-form :deep(.el-form-item) {
-  margin-bottom: 0;
-}
-
-.filter-form :deep(.el-form-item__label) {
-  color: #20363e;
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.filter-form :deep(.el-input__wrapper),
-.filter-form :deep(.el-select__wrapper),
 .resource-form :deep(.el-input__wrapper),
 .resource-form :deep(.el-select__wrapper),
 .resource-form :deep(.el-textarea__inner) {
@@ -1421,29 +1378,6 @@ const resetFilters = () => {
   box-shadow: 0 0 0 1px #dce4f0 inset;
 }
 
-.resource-search,
-.resource-filter {
-  width: 100%;
-}
-
-.filter-actions {
-  display: flex;
-  gap: 12px;
-}
-
-.filter-actions :deep(.el-button),
-.table-toolbar :deep(.el-button) {
-  height: 44px;
-  border-radius: 5px;
-  font-weight: 700;
-}
-
-.filter-actions :deep(.el-button) {
-  width: 86px;
-}
-
-.filter-actions :deep(.el-button--primary),
-.table-toolbar :deep(.el-button--primary),
 .resource-dialog :deep(.el-button--primary),
 .preview-actions :deep(.el-button--primary) {
   --el-button-bg-color: var(--el-color-primary);
@@ -1454,39 +1388,11 @@ const resetFilters = () => {
   border-color: var(--el-color-primary);
 }
 
-.table-card {
-  overflow: hidden;
+.resource-table :deep(.cell) {
+  padding-inline: 8px;
+  text-wrap: balance;
 }
 
-.table-card :deep(.el-card__body) {
-  padding: 0;
-  overflow-x: auto;
-}
-
-.table-toolbar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 16px;
-  padding: 22px 24px;
-  border-bottom: 1px solid #edf1f7;
-}
-
-.table-toolbar :deep(.el-button) {
-  padding: 0 20px;
-}
-
-.resource-table {
-  width: 100%;
-  min-width: 0;
-}
-
-.resource-table :deep(.el-table__header th) {
-  height: 56px;
-  color: #20363e;
-  background: #fbfcff;
-  font-weight: 700;
-}
 
 .resource-table :deep(.el-table__row) {
   height: 56px;
@@ -1547,43 +1453,8 @@ const resetFilters = () => {
   flex-wrap: wrap;
   gap: 8px;
 }
+.table-actions :deep(.el-button) { padding-inline: 6px; }
 .table-actions :deep(.el-button + .el-button) { margin-left: 0; }
-.resource-pagination {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  padding: 24px 26px 26px;
-  border-top: 1px solid #edf1f7;
-}
-
-.total-text {
-  flex-shrink: 0;
-  color: #20363e;
-  font-size: 15px;
-}
-
-.resource-pagination :deep(.el-pagination) {
-  --el-pagination-font-size: 14px;
-  --el-pagination-button-width: 36px;
-  --el-pagination-button-height: 36px;
-  --el-pagination-button-bg-color: #ffffff;
-  --el-pagination-hover-color: var(--el-color-primary);
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.resource-pagination :deep(.el-pagination.is-background .el-pager li.is-active) {
-  --el-pagination-bg-color: var(--el-color-primary);
-  background-color: var(--el-color-primary);
-}
-
-.resource-pagination :deep(.el-select__wrapper),
-.resource-pagination :deep(.el-input__wrapper) {
-  height: 36px;
-  min-height: 36px;
-}
-
 .resource-import-panel {
   padding: 2px 0 18px;
 }
@@ -1968,12 +1839,8 @@ const resetFilters = () => {
 :global(.resource-preview-dialog .el-dialog__body) { padding: 22px 24px; background: #f8fbff; }
 :global(.resource-preview-dialog .el-dialog__footer) { padding: 12px 24px 20px; }
 
-@media (max-width: 1400px) {
-  .filter-form { grid-template-columns: repeat(3, minmax(180px, 1fr)); }
-}
-
 @media (max-width: 900px) {
-  .resource-page { padding: 18px; }
+  .resource-search { grid-column: auto; }
   .preview-layout.with-tracking,
   .filter-form,
   .resource-form,
@@ -1985,7 +1852,6 @@ const resetFilters = () => {
   .office-preview { padding: 14px; min-height: 420px; }
   .word-preview-page,
   .ppt-preview-slide { padding: 20px; }
-  .resource-pagination,
   .preview-title-row,
   .tracking-panel-head,
   .heatmap-title { align-items: flex-start; flex-direction: column; }

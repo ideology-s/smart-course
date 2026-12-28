@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useListTable } from '../../composables/useListTable'
 import { computed, onMounted, ref } from 'vue'
 import { ArrowDown, Plus } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
@@ -32,9 +33,10 @@ const repeatedNames = computed(() => {
   }
   return duplicates
 })
+useListTable(page, filtered)
 </script>
 <template>
-  <section class="sc-page">
+  <section class="sc-page list-page">
     <header class="sc-head">
       <h1>教学工作台</h1>
       <div class="sc-tools">
@@ -55,10 +57,13 @@ const repeatedNames = computed(() => {
     <template v-if="dashboard">
       <div class="overview sc-panel">
         <div v-for="k in dashboard.kpiCards" :key="k.label">
-          <span>{{k.label}}</span><strong>{{k.value}}<small>{{k.unit}}</small></strong>
+          <span>{{k.label}}</span>
+          <strong>{{k.value}}<small>{{k.unit}}</small>
+            <small v-if="k.expected" class="fraction" title="本周一至周日截止的任务，按已提交人次与应交人次计算">{{ k.submitted }} / {{ k.expected }} 人次</small>
+          </strong>
         </div>
       </div>
-      <section class="sc-panel">
+      <section class="sc-panel list-stack">
         <div class="sc-head"><h2>教学任务</h2>
           <el-radio-group aria-label="按任务状态筛选" v-model="filter" @change="page=1">
             <el-radio-button value="">全部</el-radio-button>
@@ -66,7 +71,7 @@ const repeatedNames = computed(() => {
             <el-radio-button value="待发布">待发布 {{dashboard.readyCount}}</el-radio-button>
           </el-radio-group>
         </div>
-        <el-table :data="filtered.slice((page-1)*8,page*8)" empty-text="当前范围暂无教学任务" row-key="id">
+        <el-table ref="listTable" class="list-table" height="100%" scrollbar-always-on :data="filtered.slice((page-1)*8,page*8)" empty-text="当前范围暂无教学任务" row-key="id">
           <el-table-column prop="title" label="任务名称" min-width="185" show-overflow-tooltip/>
           <el-table-column v-if="!teaching.classId" label="教学班" min-width="156" show-overflow-tooltip>
             <template #default="{ row }">
@@ -105,6 +110,7 @@ const repeatedNames = computed(() => {
   font-weight: 600;
   color: #183534;
 }
+.overview .fraction { margin-left: 12px; white-space: nowrap }
 .overview small { margin-left: 5px; color: #526368; font-size: 14px; font-weight: 400 }
 :deep(.el-table__body .el-table__cell) { padding: 12px 0 }
 :deep(.el-progress__text) { font-size: 14px !important; color: #34474f }

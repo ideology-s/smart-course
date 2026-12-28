@@ -7,7 +7,7 @@ import {
   deleteKnowledgeNode, getKnowledgeAssociations, initializeKnowledge, updateKnowledgeNode,
   type KnowledgeAssociations, type KnowledgeNodeRecord as Node, type KnowledgeStatus,
 } from '../../api/knowledge'
-import { teaching, semesterClasses } from '../../stores/teaching'
+import { teaching, semesters } from '../../stores/teaching'
 import MasteryPanel from '../../components/grades/MasteryPanel.vue'
 import { useCourseKnowledge } from '../../stores/knowledgeHub'
 import { confirmDanger, confirmPrimary } from '../../utils/confirm'
@@ -22,8 +22,18 @@ import { difficulties, groupChapters, relationNames, statusNames, type Relation 
 
 const route = useRoute()
 const masteryMode = ref(route.query.view === 'mastery')
-const reportClass = ref<number | undefined>(teaching.classId ?? undefined)
-watch(()=>[teaching.classId,teaching.semester],()=>{reportClass.value=teaching.classId??undefined})
+// The graph is course-wide. Its report filters stay local to this view.
+const reportSemester = ref('')
+const reportClass = ref<number>()
+const reportClasses = computed(() => teaching.classes.filter(c => c.semester === reportSemester.value))
+watch([() => teaching.classId, () => teaching.semester, semesters], () => {
+  const current = teaching.classes.find(c => c.id === teaching.classId)
+  reportSemester.value = current?.semester || teaching.semester || semesters.value[0] || ''
+  reportClass.value = current?.id
+}, { immediate: true })
+watch(reportSemester, () => {
+  if (!reportClasses.value.some(c => c.id === reportClass.value)) reportClass.value = undefined
+})
 const router = useRouter()
 const { nodes, edges, byId, loading, error, refreshKnowledge } = useCourseKnowledge()
 const course = computed(() => teaching.course)
@@ -44,7 +54,7 @@ const collapsed = ref(false)
 const expanded = ref(false)
 const workspace = ref<HTMLElement>()
 const available = ref(window.innerWidth)
-const overlayNav = computed(() => available.value <= 850 ||
+const overlayNav = computed(() => available.value <= 980 ||
   (available.value <= 1340 && (mode.value === 'list' || (detailOpen.value && !!selected.value))))
 watch(overlayNav, narrow => { collapsed.value = narrow }, { immediate: true })
 const opened = ref(new Set<number>())
@@ -251,9 +261,18 @@ onBeforeUnmount(() => {
           <button :aria-pressed="masteryMode" @click="masteryMode=true; expanded=false">掌握情况</button>
         </div>
       </div>
-      <el-select v-if="masteryMode" v-model="reportClass" filterable clearable placeholder="选择教学班" style="width:290px">
-        <el-option v-for="c in semesterClasses" :key="c.id" :label="c.className+' · '+c.semester" :value="c.id"/>
-      </el-select>
+      <div v-if="masteryMode" class="report-scope">
+        <label>学期
+          <el-select v-model="reportSemester" aria-label="掌握情况学期" placeholder="选择学期">
+            <el-option v-for="term in semesters" :key="term" :label="term" :value="term" />
+          </el-select>
+        </label>
+        <label>教学班
+          <el-select v-model="reportClass" aria-label="掌握情况教学班" placeholder="选择教学班" clearable>
+            <el-option v-for="c in reportClasses" :key="c.id" :label="c.className" :value="c.id" />
+          </el-select>
+        </label>
+      </div>
       <div v-else-if="course?.canEdit" class="sc-tools">
         <LegacyKnowledgeReview :nodes="nodes" />
         <el-button v-if="course.knowledgeVersion == null" :disabled="busy || loading || !!error" @click="initialize">初始化知识体系</el-button>
@@ -351,6 +370,10 @@ onBeforeUnmount(() => {
   grid-template-rows: auto minmax(0, 1fr); align-content: stretch; gap: 16px }
 .knowledge-page.expanded { position: fixed; inset: 0; z-index: 100; background: #f5f7f8; padding: 14px !important; gap: 12px; overflow: auto }
 .report { overflow:auto; min-width:0; }
+.report-scope { display:flex; flex-wrap:wrap; align-items:center; gap:10px 20px; }
+.report-scope label { display:flex; align-items:center; gap:10px; font-size:14px; color:#455a60; }
+.report-scope .el-select { width:160px; }
+.report-scope label:last-child .el-select { width:222px; }
 .view-switch { display: flex; background: #e6eded; padding: 3px; border-radius: 7px; margin-left: 12px }
 .view-switch button { display: flex; align-items: center; gap: 6px; padding: 7px 15px; color: #425d62; font-size: 14px;
   line-height: 16px; border: 0; background: transparent; border-radius: 5px }

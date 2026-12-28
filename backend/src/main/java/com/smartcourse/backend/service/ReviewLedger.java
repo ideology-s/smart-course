@@ -57,6 +57,53 @@ public class ReviewLedger {
     List<AiResult> entries(LearningTask t,long id,long student){
         return rows.findByClassIdAndTargetTypeAndTargetIdAndStudentIdOrderByIdDesc(t.getClassId(),target(t),id,student);
     }
+    // Older exam suggestions have no subtotal. Only subjective questions are present in this list.
+    static BigDecimal suggestionScore(JsonNode value){
+        var questions=value.path("questions");
+        if(!questions.isArray())return value.path("score").isNumber()?value.path("score").decimalValue():null;
+        if(questions.isEmpty())return null;
+        var subtotal=BigDecimal.ZERO;
+        for(var question:questions){
+            if(!question.path("score").isNumber())return null;
+            subtotal=subtotal.add(question.path("score").decimalValue());
+        }
+        return subtotal;
+    }
+    // Teacher-only projection. Never copy the private discussion into an approved suggestion.
+    static List<Map<String,Object>> rounds(List<AiResult> entries,String version,boolean forModel){
+        var rounds=new ArrayList<Map<String,Object>>();
+        for(var row:entries){
+            if(forModel&&kind(row,"REJECTED"))break;
+            if(!kind(row,"SUGGESTED"))continue;
+            var meta=data(row);
+            if(!version.equals(meta.path("version").asText()))continue;
+            var value=meta.path("value");
+            var score=suggestionScore(value);
+            if(score==null)continue;
+            var round=new LinkedHashMap<String,Object>();
+            round.put("suggestionId",row.getId());
+            round.put("teacherNote",meta.path("teacherNote").asText(""));
+            round.put("teacherReply",meta.path("teacherReply").asText(""));
+            round.put("score",score);
+            round.put("overallComment",value.path("overallComment").asText(""));
+            if(forModel&&rounds.isEmpty()&&value.path("questions").isArray()){
+                var questions=new ArrayList<Map<String,Object>>();
+                for(var q:value.path("questions"))
+                    questions.add(Map.of("questionId",q.path("questionId").asLong(),
+                            "score",q.path("score").decimalValue(),"comment",q.path("comment").asText()));
+                round.put("questions",questions);
+            }else if(forModel&&rounds.isEmpty()){
+                var dimensions=new ArrayList<Map<String,Object>>();
+                for(var d:value.path("dimensions"))
+                    dimensions.add(Map.of("dimensionCode",d.path("dimensionCode").asText(),
+                            "score",d.path("score").decimalValue(),"reason",d.path("reason").asText()));
+                round.put("dimensions",dimensions);
+            }
+            rounds.add(round);
+        }
+        Collections.reverse(rounds);
+        return rounds;
+    }
     AiResult add(LearningTask task,Long item,Long sid,String code,Object value){
         var row=new AiResult();row.setClassId(task.getClassId());row.setTargetType(target(task));
         row.setTargetId(item);row.setStudentId(sid);row.setResultType(type(code));

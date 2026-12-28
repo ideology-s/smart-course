@@ -38,8 +38,9 @@ public class GradingController {
         return ApiResponse.success(desk.history(tid,id,event));
     }
     @PostMapping("/tasks/{tid}/items/{id}/generate")
-    public ApiResponse<?> generate(@PathVariable long tid,@PathVariable long id,@RequestParam(defaultValue="false") boolean force){
-        return ApiResponse.success(desk.advice(tid,id,false,force));
+    public ApiResponse<?> generate(@PathVariable long tid,@PathVariable long id,@RequestParam(defaultValue="false") boolean force,
+                                   @RequestBody(required=false) GradingDesk.Generation request){
+        return ApiResponse.success(desk.generateForTeacher(tid,id,force,request));
     }
     @PostMapping("/tasks/{tid}/items/{id}/{action:draft|confirmed|rejected}")
     public ApiResponse<?> review(@PathVariable long tid,@PathVariable long id,@PathVariable String action,@RequestBody GradingDesk.Review r){

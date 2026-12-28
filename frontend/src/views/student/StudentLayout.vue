@@ -308,7 +308,7 @@ function handleWindowFocus() {
           <!-- 个人资料区 -->
           <el-dropdown trigger="click" popper-class="profile-dropdown-popper" @command="handleUserCommand">
             <button class="user-profile" type="button" aria-label="打开个人菜单">
-              <el-avatar :size="36" :src="avatarSrc">{{ displayName.slice(0, 1) }}</el-avatar>
+              <el-avatar class="profile-avatar" :size="36" :src="avatarSrc" aria-hidden="true">{{ displayName.slice(0, 1) }}</el-avatar>
               <div class="user-info">
                 <span class="user-name">{{ displayName }}</span>
               </div>
@@ -317,8 +317,8 @@ function handleWindowFocus() {
             <template #dropdown>
               <div class="profile-menu-card">
                 <div class="profile-menu-head">
-                  <el-avatar :size="44" :src="avatarSrc">{{ displayName.slice(0, 1) }}</el-avatar>
-                  <div>
+                  <el-avatar class="profile-avatar" :size="44" :src="avatarSrc" aria-hidden="true">{{ displayName.slice(0, 1) }}</el-avatar>
+                  <div class="profile-identity">
                     <strong>{{ displayName }}</strong>
                     <span>{{ user?.userType === 'STUDENT' ? '学生端账号' : '用户账号' }}</span>
                   </div>
@@ -651,6 +651,14 @@ function handleWindowFocus() {
   background: transparent; border: none; outline: none; cursor: pointer; transition: background-color 0.2s ease;
 }
 .user-profile:hover { background-color: var(--bg-page); }
+.profile-avatar {
+  --el-avatar-bg-color: #e0eaff;
+  --el-avatar-text-color: #2955d9;
+  --el-avatar-text-size: 16px;
+  flex-shrink: 0;
+  font-weight: 600;
+  line-height: 1;
+}
 
 .user-info { display: flex; flex-direction: column; text-align: left; }
 .user-name { color: var(--text-main); font-size: 14px; font-weight: 600; line-height: 1.2; }
@@ -660,9 +668,10 @@ function handleWindowFocus() {
 
 :global(.profile-dropdown-popper) { min-width: 260px; border-radius: 16px !important; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.08) !important; padding: 4px !important; }
 .profile-menu-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px; }
-.profile-menu-head strong, .profile-menu-head span { display: block; }
-.profile-menu-head strong { color: var(--text-main); font-size: 15px; line-height: 1.4; }
-.profile-menu-head span { margin-top: 2px; color: var(--text-secondary); font-size: 12px; }
+.profile-menu-head .profile-avatar { --el-avatar-text-size: 20px; }
+.profile-identity { display: grid; gap: 2px; }
+.profile-identity strong { color: var(--text-main, #1e293b); font-size: 15px; line-height: 1.4; }
+.profile-identity span { color: var(--text-secondary, #66768b); font-size: 12px; }
 .profile-menu-info { display: flex; flex-direction: column; gap: 8px; margin: 0 8px 8px; padding: 12px; border-radius: 12px; background: #f8fafc; }
 .info-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--text-secondary); font-size: 12px; }
 .info-row strong { max-width: 140px; overflow: hidden; color: var(--text-main); font-size: 12px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }

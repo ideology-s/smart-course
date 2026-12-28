@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import ElementPlus, { ElSelect, ElButton } from 'element-plus'
+import ElementPlus, { ElSelect, ElButton, ElDropdownItem } from 'element-plus'
 import TeacherExamsView from '../src/views/teacher/TeacherExamsView.vue'
 import TeacherPaperComposeView from '../src/views/teacher/TeacherPaperComposeView.vue'
 import QuestionEditorFields from '../src/components/teacher/QuestionEditorFields.vue'
@@ -65,6 +65,41 @@ it('applies graph navigation, any/all and unlinked filters to actual question ID
   expect(page.text()).not.toContain('循环练习')
 })
 
+it('groups the entire filtered bank before paging and keeps checked questions across types', async () => {
+  const mixed = Array.from({ length: 12 }, (_, i) => ({
+    ...questions[0], id: i + 10, stem: '选择 ' + i, questionType: 'SINGLE', optionsJson: '["甲","乙"]',
+  }))
+  // Older true/false questions were stored as two-option single choice.
+  const judge = { ...mixed[0], id: 30, stem: '判断练习', optionsJson: '["对","错"]', answerJson: '"A"' }
+  const records = [questions[0], ...mixed, judge, questions[1]]
+  const get = request.get.getMockImplementation()!
+  request.get.mockImplementation((url: string) => url === '/api/questions'
+    ? Promise.resolve({ data: { records, total: records.length } }) : get(url))
+  const page = mount(TeacherExamsView, { global })
+  await flushPromises()
+  const tab = (type: string) => page.get('[data-question-type="' + type + '"]')
+  const rows = () => page.findAll('.bank-table .stem-link')
+  const pick = () => page.get('.bank-table tbody input[type=checkbox]').setValue(true)
+  expect(tab('all').text()).toContain('14')
+  expect(tab('SINGLE').text()).toContain('12')
+  expect(tab('JUDGE').text()).toContain('1')
+  expect(rows().map(row => row.text())).toEqual(mixed.slice(0, 10).map(q => q.stem))
+  await tab('SINGLE').trigger('click')
+  await page.findAll('.question-list .el-pager li')[1].trigger('click')
+  expect(rows()).toHaveLength(2)
+  await pick()
+  await tab('SHORT').trigger('click')
+  expect(rows().map(row => row.text())).toEqual(['循环练习'])
+  await pick()
+  await page.get('.selection-tools button').trigger('click')
+  expect(rows().map(row => row.text())).toEqual(['选择 10', '循环练习'])
+  await page.get('.filters input').setValue('#30')
+  expect(page.find('.selection-tools').exists()).toBe(false)
+  expect(tab('all').text()).toContain('1')
+  await tab('JUDGE').trigger('click')
+  expect(rows().map(row => row.text())).toEqual(['判断练习'])
+})
+
 it('restores all existing IDs and omits unchanged associations on a score-only edit', async () => {
   const page = mount(TeacherExamsView, { global })
   await flushPromises()
@@ -100,7 +135,10 @@ it('requires a real knowledge selection for a new question inside a manually com
   const page = mount(TeacherPaperComposeView, { global })
   await flushPromises()
   const button = (title: string) => page.findAllComponents(ElButton).find(item => item.text() === title)!
-  await button('简答题').trigger('click')
+  await button('新增题目').trigger('click')
+  await flushPromises()
+  page.findAllComponents(ElDropdownItem).find(item => item.text() === '简答题')!.vm.$emit('click')
+  await flushPromises()
   const editor = page.getComponent(QuestionEditorFields)
   editor.vm.$emit('update:stem', '简述循环的作用')
   editor.vm.$emit('update:shortAnswer', '重复执行')

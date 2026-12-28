@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ArrowDown } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import PaperComposeNav from '../../components/teacher/PaperComposeNav.vue'
 import PaperBasket from '../../components/teacher/PaperBasket.vue'
@@ -150,7 +151,7 @@ async function persist(status: 'DRAFT' | 'READY', openPublish=false) {
 </script>
 
 <template>
-  <div v-loading="loading" class="sc-page compose">
+  <div v-loading="loading" class="sc-page compose" :class="{ 'list-page': !auto && !completed }">
     <header class="sc-head">
       <PaperComposeNav :active="auto ? 'auto' : 'manual'" />
       <div v-if="completed" class="sc-tools">
@@ -197,10 +198,19 @@ async function persist(status: 'DRAFT' | 'READY', openPublish=false) {
           <GenerationSummaryPanel :rows="rows" :result="result" :checking="checking" :rule="rule" />
         </div>
         <div v-else class="manual" :inert="disabled">
-          <section class="sc-panel">
-            <div class="sc-tools quick">
-              <strong>新增题目</strong>
-              <el-button v-for="(type,key) in backendTypes" :key="key" size="small" @click="selectedType = key">{{ typeLabels[type] }}</el-button>
+          <section class="sc-panel list-stack">
+            <div class="sc-head">
+              <h2>从题库选题</h2>
+              <el-dropdown trigger="click">
+                <el-button>新增题目<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item v-for="(type,key) in backendTypes" :key="key" @click="selectedType = key">
+                      {{ typeLabels[type] }}
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
             </div>
             <QuestionList ref="list" :questions="bank" compose :picked="picked" @selected="selected = $event" @picked="q => add([q])">
               <el-button size="small" type="primary" @click="add(selected)">加入试题篮</el-button>
@@ -228,17 +238,31 @@ async function persist(status: 'DRAFT' | 'READY', openPublish=false) {
 .basics .el-input-number { width:76px; }
 .basics :deep(.el-input-number .el-input__wrapper) { padding-inline:6px; }
 .auto-result,.manual { display:grid; gap:16px; grid-template-columns:minmax(0,1fr) clamp(310px,26vw,380px); align-items:start; }
-.manual { grid-template-columns:minmax(0,1fr) clamp(350px,30vw,470px); }
+.manual {
+  flex: 1 0 auto;
+  grid-template-columns:minmax(0,1fr) clamp(350px,30vw,470px);
+  align-items:stretch;
+}
+@media (min-width: 1141px) {
+  .manual > :deep(.basket) { position:static; min-height:0; max-height:none; }
+  .manual > :deep(.basket .basket-rows) { flex:1; contain:size; }
+}
+@media (max-width: 1140px) {
+  .manual > .list-stack { min-height: min(75vh, 680px); }
+}
 .manual > section { padding-inline:17px; }
-.quick { padding-bottom:16px; margin-bottom:16px; border-bottom:1px solid #e6eeed; font-size:14px; }
-.quick strong { margin-right:6px; }
 .auto-result > :deep(.basket),.manual > :deep(.basket),.compose :deep(.summary),.compose :deep(.rule-check) { top:68px; }
 .done { text-align:center; padding-block:52px; }
 .done p { color:#5a737d; margin-block:20px; }
+@media (max-height:800px) {
+  .compose.list-page > header { padding:0; }
+  .compose.list-page .basics { padding-block:8px; }
+  .manual > .list-stack { padding-block:10px; }
+  .manual > .list-stack > .sc-head { margin-bottom:5px; }
+}
 @media (max-width:1440px) {
   .actions { gap:7px; }
   .actions .el-button { padding-inline:11px; }
-  .quick { gap:6px; }
   .manual { grid-template-columns:minmax(0,1fr) 340px; }
 }
 @media (max-width:1140px) {

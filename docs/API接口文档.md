@@ -587,7 +587,8 @@ GET /api/grading/tasks/{tid}/items/{id}
 | --- | --- |
 | 权限 | 教师 · 仅本人或授权范围 |
 | 路径必填 | tid 整数、id 整数 |
-| 成功响应 | revision、state、blocks、rubric、suggestion、draft、confirmed、history。blocks 含 location 和 text |
+| 成功响应 | revision、state、blocks、rubric、suggestion、draft、confirmed、history、rounds。blocks 含 location 和 text |
+| 教师对话 | rounds 为同一提交版本的历次建议，按时间升序排列。每项含 suggestionId、teacherNote、teacherReply、score、overallComment。考试的 score 仅为主观题建议分合计。 |
 
 ### 单份生成建议
 POST /api/grading/tasks/{tid}/items/{id}/generate
@@ -597,8 +598,17 @@ POST /api/grading/tasks/{tid}/items/{id}/generate
 | 权限 | 教师 · 仅本人或授权范围 |
 | 路径必填 | tid 整数、id 整数 |
 | 查询参数 | force 布尔 默认 False |
+| 可选请求体 | 作业和考试主观题交互批改传 JSON，含 revision 字符串、teacherNote 字符串（最多 1000 字）和当前 suggestionId 整数（尚无建议时省略）。空请求体或空对象沿用普通批改。 |
 | 成功响应 | 建议分 score、suggestionId、证据及反馈。报告返回 dimensions，考试返回 questions |
-| 失败处理 | 503 不可用，502 上游异常或结构不合格。保留人工处理入口，禁止把失败写作 0 分。 |
+| 失败处理 | 409 表示版本冲突、已确认、已发布或正在生成。重新读取工作区后再决定是否继续。503 不可用，502 上游异常或结构不合格。保留人工处理入口，禁止把失败写作 0 分。 |
+
+先 GET 工作区取得 revision。首轮 teacherNote 可以为空。每次生成成功后重新 GET 工作区，用 rounds 中与 suggestion.suggestionId 对应的 teacherReply 展示给教师的解释。追问时发送最新 revision、suggestionId 和新点评，设置 force=true。非空点评会触发新评估，空点评且 force=false 时可复用现有建议。
+
+服务端从同一提交中选取最近三轮摘要发给模型，驳回前的对话不再用于复评。teacherNote 和 teacherReply 仅用于教师复核，不随 share 发布。overallComment 是建议评语。生成和采纳都不会写入正式成绩，教师确认后才记录最终分。
+
+考试场景用答卷 attemptId 作为路径中的 id。一键评估发送空字符串 teacherNote。教师可按卷面题号追问，例如“第 2 题已经举例，为什么还扣分？”。工作流用 questionNumber 对照卷面题号，用 questionId 关联逐题建议。每次复评会重新核对整份答卷中的非空主观题。空答在本地按零分处理，客观题沿用原判分。
+
+教师确认考试成绩时回传最新 revision 和 examRevision（答卷的 saveRevision），answers 仅含各主观题的 questionId、score 和 comment。后端将教师确认分与客观题分数合计。暂存考试评分后要更新 saveRevision 并重新读取批改工作区。
 
 ### 暂存确认或驳回
 POST /api/grading/tasks/{tid}/items/{id}/{action}
@@ -937,7 +947,7 @@ GET /api/gradebook?classId=700&page=1&pageSize=20 返回 students 和 stats，GE
 | GET | /api/grading/tasks/{tid}/export | 教师 | — |
 | GET | /api/grading/tasks/{tid}/feedback | 学生 | — |
 | GET | /api/grading/tasks/{tid}/items/{id} | 教师 | — |
-| POST | /api/grading/tasks/{tid}/items/{id}/generate | 教师 | Q force |
+| POST | /api/grading/tasks/{tid}/items/{id}/generate | 教师 | Q force、可选 B Generation |
 | GET | /api/grading/tasks/{tid}/items/{id}/history/{event} | 教师 | — |
 | POST | /api/grading/tasks/{tid}/items/{id}/{action} | 教师 |  B Review |
 | GET | /api/grading/tasks/{tid}/rubric | 教师 | — |

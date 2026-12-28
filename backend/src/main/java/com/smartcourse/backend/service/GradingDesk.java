@@ -40,6 +40,7 @@ public class GradingDesk {
     }
     public record Review(String revision,Long suggestionId,Map<String,BigDecimal> dimensions,BigDecimal score,
             String comment,String adjustment,boolean share,List<ExamMarking.Mark> answers,Integer examRevision){}
+    public record Generation(String teacherNote,String revision,Long suggestionId){}
     private static String key(long tid,long item){return tid+"/"+item;}
     static String digest(Object value){return AiSuggestions.digest(VERSION,encode(value),null);}
     static void writable(LearningTask task){
@@ -110,12 +111,14 @@ public class GradingDesk {
                 if(!n.path("answer").isTextual()||answers.put(q,n.get("answer").asText())!=null)throw stale();
             }
             var list=new ArrayList<QuestionInput>();
+            int questionNumber=0;
             for(var q:paper.questions()){
+                questionNumber++;
                 if(q.objective())continue;
                 if(!answers.containsKey(q.id())||q.stem()==null||q.stem().isBlank()||q.questionScore()==null
                     ||q.questionScore().signum()<=0)throw stale();
                 list.add(new QuestionInput(q.id(),q.questionType(),q.stem(),q.answerJson(),q.analysis(),answers.get(q.id()),
-                        q.questionScore(),q.knowledgeNodeIds(),q.knowledgeNodeNames(),rubric.points().getOrDefault(q.id(),List.of())));
+                        q.questionScore(),q.knowledgeNodeIds(),q.knowledgeNodeNames(),rubric.points().getOrDefault(q.id(),List.of()),questionNumber));
             }
             if(list.isEmpty())throw bad("本卷没有需要人工评阅的题目。");
             return list;
@@ -124,9 +127,12 @@ public class GradingDesk {
     static Map<String,Object> current(Work w){
         var row=w.suggestion();
         if(row==null)return Map.of();
-        var value=map(data(row).get("value"));
+        var meta=data(row);
+        var value=map(meta.get("value"));
         value.put("suggestionId",row.getId());
-        if(!w.exam()){
+        if(w.exam()){
+            value.put("score",suggestionScore(meta.path("value")));
+        }else{
             var r=w.input.rubric();
             var dims=JSON.convertValue(value.get("dimensions"),new TypeReference<List<Dimension>>(){});
             Map<String,BigDecimal> scores=new HashMap<>();
@@ -138,7 +144,7 @@ public class GradingDesk {
             }).toList());
             var score=weighted(scores,r.weights(),w.input.max());
             value.put("score",score);value.put("suggestedScore",score);
-            value.put("reweighted",data(row).path("rubric").path("version").asLong()!=r.version());
+            value.put("reweighted",meta.path("rubric").path("version").asLong()!=r.version());
             value.put("rubricVersion",r.version());
         }
         return value;
@@ -156,8 +162,20 @@ public class GradingDesk {
         view.put("state",running.getOrDefault(key(tid,item),state));view.put("revision",w.revision);
         view.put("rubric",w.input.rubric());view.put("blocks",w.input.blocks());view.put("scope",w.input.scope());
         view.put("warning",w.warning);view.put("suggestion",suggestion);
-        if(!expired&&latest!=null&&kind(latest,"DRAFT")&&w.input.rubric().version()==data(latest).path("rubric").path("version").asLong())
-            view.put("draft",map(data(latest).path("review")));
+        view.put("rounds",rounds(rows,w.version,false));
+        // New AI suggestions do not replace a teacher's saved work or inherit consent to share it.
+        var lastReview=rows.stream().filter(r->kind(r,"DRAFT")||kind(r,"CONFIRMED")||kind(r,"REJECTED")).findFirst().orElse(null);
+        if(!w.confirmed&&lastReview!=null&&kind(lastReview,"DRAFT")){
+            var draft=data(lastReview);
+            if(w.version.equals(draft.path("version").asText())&&w.input.rubric().version()==draft.path("rubric").path("version").asLong()){
+                var review=map(draft.path("review"));
+                if(!Objects.equals(draft.path("review").path("suggestionId").asLong(0),suggestion.getOrDefault("suggestionId",0L))){
+                    review.remove("suggestionId");
+                    review.put("share",false);
+                }
+                view.put("draft",review);
+            }
+        }
         if(w.confirmed&&w.latest("CONFIRMED")!=null&&w.occurrence.equals(data(w.latest("CONFIRMED")).path("submittedAt").asText()))
             view.put("confirmed",map(data(w.latest("CONFIRMED")).path("review")));
         view.put("history",rows.stream().limit(40).map(r->Map.of("id",r.getId(),"time",r.getCreatedAt(),"state",r.getStatus(),
@@ -176,7 +194,17 @@ public class GradingDesk {
         if(lookup)return current(read(tid,id));
         return generate(tid,id,force,null);
     }
+    public Map<String,Object> generateForTeacher(long tid,long id,boolean force,Generation request){
+        // Older report and exam clients send either an empty body or {}.
+        if(request==null||request.teacherNote()==null&&request.revision()==null&&request.suggestionId()==null)
+            return generate(tid,id,force,null);
+        if(request.teacherNote()!=null&&request.teacherNote().length()>1000)throw bad("教师点评不能超过 1000 字。");
+        return generate(tid,id,force,null,request);
+    }
     Map<String,Object> generate(long tid,long id,boolean force,String planned){
+        return generate(tid,id,force,planned,null);
+    }
+    private Map<String,Object> generate(long tid,long id,boolean force,String planned,Generation request){
         var t=ledger.scope().manage(tid);
         String key=key(tid,id);
         if(running.putIfAbsent(key,"PARSING")!=null)throw new BusinessException(409,"该提交正在批改，请勿重复发起。");
@@ -185,22 +213,37 @@ public class GradingDesk {
         try{
             Work w=read(tid,id);prepared=w;
             if(planned!=null&&!planned.equals(w.revision))throw stale();
-            if(!force&&w.suggestion()!=null)return current(w);
-            writable(t);
+            writable(w.task);
             if(w.confirmed)throw new BusinessException(409,"本次提交已确认，不再重复生成。");
+            var previous=w.suggestion();
+            String note="";
+            if(request!=null){
+                if(!w.revision.equals(request.revision())||!Objects.equals(request.suggestionId(),previous==null?null:previous.getId()))throw stale();
+                note=Objects.toString(request.teacherNote(),"").strip();
+            }
+            if(!force&&note.isEmpty()&&previous!=null)return current(w);
             if(!w.input.rubric().enabled())throw new BusinessException(409,"教师未启用辅助批改。");
             if(!w.warning.isEmpty())throw new BusinessException(422,w.warning);
             if(w.input.max()==null||w.input.max().signum()<=0)throw bad("请检查任务满分");
             running.put(key,"GENERATING");
-            var result=engine.run(w.input,m->measured[0]=m);
+            var input=request==null?w.input:GradingEngine.interactive(w.input,note,rounds(w.entries,w.version,true));
+            var result=engine.run(input,m->measured[0]=m);
+            var value=new LinkedHashMap<>(result.value());
+            var reply=value.remove("teacherReply");
+            var data=metadata(w);
+            if(request!=null){
+                data.put("teacherNote",note);
+                data.put("teacherReply",Objects.toString(reply,""));
+                if(previous!=null)data.put("previousSuggestionId",previous.getId());
+            }
+            data.put("value",value);data.put("meter",result.meter());
             return tx.execute(status->{
                 ledger.lock(tid);
                 var latest=read(tid,id);
                 if(!latest.revision.equals(w.revision)||latest.confirmed)throw stale();
-                var data=metadata(w);data.put("value",result.value());data.put("meter",result.meter());
                 var row=ledger.add(latest.task,id,w.student,"SUGGESTED",data);
-                var value=new LinkedHashMap<>(result.value());value.put("suggestionId",row.getId());
-                return value;
+                var response=new LinkedHashMap<>(value);response.put("suggestionId",row.getId());
+                return response;
             });
         }catch(BusinessException ex){
             if(prepared!=null&&ex.getCode()!=409){

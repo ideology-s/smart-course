@@ -25,6 +25,10 @@ public enum AiScene {
     AiScene(String workflow,String variable,int input,int output,int timeout,String fields){
         this.workflow=workflow;this.variable=variable;this.input=input;this.output=output;this.timeout=timeout;
         this.schema=fields==null?null:object(fields);
+        if("homework-grading".equals(workflow)||"exam-grading".equals(workflow)){
+            // Only interactive reviews require a private reply. Batch responses may omit it.
+            ((com.fasterxml.jackson.databind.node.ObjectNode)schema.path("properties")).putObject("teacherReply").put("type","string");
+        }
         if("homework-grading".equals(workflow)){
             var dims=(com.fasterxml.jackson.databind.node.ObjectNode)schema.at("/properties/dimensions");
             dims.put("minItems",4).put("maxItems",4);

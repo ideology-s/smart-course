@@ -19,10 +19,13 @@ export interface Advice {
   overallComment:string;strengths:string[];issues:string[];improvements:string[];reviewFlags:string[];questions?:ExamAdvice[];reweighted:boolean
 }
 export interface Review {score?:number;comment?:string;adjustment?:string;share:boolean;dimensions?:Partial<Scale>;suggestionId?:number}
+export interface ReviewRound {
+  suggestionId:number; teacherNote:string; teacherReply:string; score:number; overallComment:string
+}
 export interface Event {id:number;time:string;teacherId:number;current:boolean;state:string}
 export interface Desk {
   revision:string;scope:string;state:string;rubric:Rubric;blocks:{text:string;location:string}[];warning:string
-  suggestion:Partial<Advice>;draft?:Review;confirmed?:Review;history:Event[]
+  suggestion:Partial<Advice>;draft?:Review;confirmed?:Review;history:Event[];rounds?:ReviewRound[]
 }
 export const states:Record<string,string>={PENDING:'待批改',GENERATING:'生成中',PARSING:'解析中',SUGGESTED:'待复核',CONFIRMED:'已确认',DRAFT:'已暂存',STALE:'旧版本',REJECTED:'已拒绝',FAILED:'生成失败',PUBLISHED:'已发布',INVALID:'解析异常',REUSED:'已复用',CANCELLED:'已取消',QUEUED:'排队中',RUNNING:'处理中',DONE:'已结束',LOCAL:'空答本地评分',DISABLED:'已关闭',INTERRUPTED:'已中断'}
 export const path=(tid:number,id?:number)=>'/api/grading/tasks/'+tid+(id?'/items/'+id:'')

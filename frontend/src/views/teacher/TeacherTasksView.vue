@@ -108,13 +108,12 @@ interface TaskItem {
   paperId?: number | null
 }
 
-const typeMeta: Record<TaskType, { label: string; className: string }> = {
-  reading: { label: '文件阅读', className: 'type-reading' },
-  video: { label: '视频阅读', className: 'type-video' },
-  checkin: { label: '签到', className: 'type-checkin' },
-  exam: { label: '测验考试', className: 'type-exam' },
-  homework: { label: '作业上传', className: 'type-homework' },
+const taskTypes = ['homework', 'exam', 'video', 'reading', 'checkin'] as const
+const typeLabels: Record<TaskType, string> = {
+  homework: '作业上传', exam: '测验考试', video: '视频阅读', reading: '文件阅读', checkin: '签到',
 }
+
+const typeLabel = (type: TaskType) => typeLabels[type]
 
 const statusMeta: Record<TaskStatus, { label: string; className: string }> = {
   draft: { label: '待进行', className: 'status-draft' },
@@ -125,12 +124,8 @@ const statusMeta: Record<TaskStatus, { label: string; className: string }> = {
   ended: { label: '已完成', className: 'status-ended' },
 }
 
-const typeOptions: Array<{ label: string; value: TaskType | '全部' }> = [
-  { label: '全部', value: '全部' },
-  ...Object.entries(typeMeta).map(([value, meta]) => ({ label: meta.label, value: value as TaskType })),
-]
 const statusOptions: Array<{ label: string; value: TaskStatus | '全部' }> = [
-  { label: '全部', value: '全部' },
+  { label: '全部状态', value: '全部' },
   { label: '待进行', value: 'draft' },
   { label: '进行中', value: 'published' },
   { label: '待批改', value: 'grading' },
@@ -386,16 +381,20 @@ function mapApiTaskToItem(task: LearningTask): TaskItem {
 }
 
 onMounted(() => {
-  void loadTasks().then(() => openInitialTaskAction())
+  void loadTasks().then(() => {
+    selectedType.value ??= taskTypes.find(type => groupedTasks.value[type].length) ?? 'homework'
+    return openInitialTaskAction()
+  })
 })
 const searchKeyword = ref('')
-const selectedType = ref<TaskType | '全部'>('全部')
+const selectedType = ref<TaskType | '全部'>()
 const selectedStatus = ref<TaskStatus | '全部'>('全部')
 const currentPage = ref(1)
 const pageSize = ref(10)
 const publishDialogVisible = ref(false)
 const activeTask = ref<TaskItem | null>(null)
 const selectedTasks = ref<TaskItem[]>([])
+const taskTable = ref<{ clearSelection(): void; setScrollTop(top: number): void }>()
 const composeMode = ref<ComposeMode>('create')
 const taskFormSyncing = ref(false)
 
@@ -666,23 +665,26 @@ watch(selectedPaperTotalScore, (score) => {
 })
 
 const getCompletionRate = (task: TaskItem) => task.total > 0 ? Math.round((task.completed / task.total) * 100) : 0
-const getTypeMeta = (type: TaskType) => typeMeta[type]
 const getStatusMeta = (status: TaskStatus) => statusMeta[status]
 const getTaskKnowledgeIds = () => [...taskForm.knowledgeNodeIds]
 
-const filteredTasks = computed(() => {
+const groupedTasks = computed(() => {
   const keyword = searchKeyword.value.trim().toLowerCase()
-
-  return tasks.value.filter((task) => {
+  const groups: Record<TaskType, TaskItem[]> = { homework: [], exam: [], video: [], reading: [], checkin: [] }
+  for (const task of tasks.value) {
     const matchesKeyword = !keyword || [task.title, task.chapter, task.related]
-      .some((value) => value.toLowerCase().includes(keyword))
-    const matchesType = selectedType.value === '全部' || task.type === selectedType.value
+      .some(value => value.toLowerCase().includes(keyword))
     const matchesStatus = selectedStatus.value === '全部'
       || (selectedStatus.value === 'published' ? task.status === 'published' || task.status === 'ending' : task.status === selectedStatus.value)
-
-    return matchesKeyword && matchesType && matchesStatus && matchesKnowledge(associatedKnowledge(task), selectedKnowledge.value)
-  })
+    if (matchesKeyword && matchesStatus && matchesKnowledge(associatedKnowledge(task), selectedKnowledge.value)) {
+      groups[task.type].push(task)
+    }
+  }
+  return groups
 })
+const allTasks = computed(() => taskTypes.flatMap(type => groupedTasks.value[type]))
+const filteredTasks = computed(() => selectedType.value === '全部'
+  ? allTasks.value : groupedTasks.value[selectedType.value ?? 'homework'])
 
 const pagedTasks = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value
@@ -690,13 +692,17 @@ const pagedTasks = computed(() => {
 })
 
 const overview = computed(() => ({
-  ending: tasks.value.filter((task) => task.status === 'ending').length,
-  grading: tasks.value.filter((task) => task.status === 'grading' || task.pendingReview > 0).length,
+  ending: filteredTasks.value.filter((task) => task.status === 'ending').length,
+  grading: filteredTasks.value.filter((task) => task.status === 'grading' || task.pendingReview > 0).length,
 }))
 
 watch([searchKeyword, selectedType, selectedStatus, selectedKnowledge], () => {
+  taskTable.value?.clearSelection()
+  selectedTasks.value = []
   currentPage.value = 1
 })
+
+watch([currentPage, pageSize, filteredTasks], () => taskTable.value?.setScrollTop(0), { flush: 'post' })
 
 watch(filteredTasks, (items) => {
   const maxPage = Math.max(1, Math.ceil(items.length / pageSize.value))
@@ -704,16 +710,14 @@ watch(filteredTasks, (items) => {
 })
 const handleSearch = () => {
   currentPage.value = 1
-  showTeacherToast?.('任务筛选条件已更新')
+  taskTable.value?.setScrollTop(0)
 }
 
 const handleReset = () => {
   searchKeyword.value = ''
-  selectedType.value = '全部'
   selectedKnowledge.value = []
   selectedStatus.value = '全部'
-  currentPage.value = 1
-  showTeacherToast?.('任务筛选条件已重置')
+  handleSearch()
 }
 
 
@@ -798,6 +802,7 @@ const openPublishDialog = () => {
   activeTask.value = null
   composeMode.value = 'create'
   resetForm()
+  if (!route.query.action && selectedType.value && selectedType.value !== '全部') taskForm.type = selectedType.value
   publishDialogVisible.value = true
 }
 
@@ -977,6 +982,7 @@ const publishTask = async () => {
         targets: targetIds.map(classId => ({classId,startAt:getTaskStartAt()!,deadlineAt:getTaskDeadlineAt()!})),
       })
       publishDialogVisible.value = false
+      if (selectedType.value !== '全部') selectedType.value = taskForm.type
       currentPage.value = 1
       showTeacherToast?.('已向 ' + targetIds.length + ' 个教学班发布考试')
       await loadTasks()
@@ -1013,6 +1019,7 @@ const publishTask = async () => {
       return
     }
     publishDialogVisible.value = false
+    if (selectedType.value !== '全部') selectedType.value = taskForm.type
     currentPage.value = 1
     showTeacherToast?.('任务已发布')
     await loadTasks()
@@ -1106,34 +1113,33 @@ const batchDeleteTasks = async () => {
 
     <KnowledgeScopeHint v-if="route.query.knowledgeNodeId && selectedKnowledge.length" />
     <el-card class="filter-card" shadow="never">
-      <el-form class="filter-form" label-position="top">
-        <el-form-item label="任务信息">
-          <el-input
-            v-model="searchKeyword"
-            placeholder="搜索任务名称 / 章节 / 关联内容"
-            :prefix-icon="Search"
-            clearable
-            @keyup.enter="handleSearch"
-          />
-        </el-form-item>
-        <el-form-item label="知识点（匹配任一）">
-          <KnowledgeTagInput v-model="selectedKnowledge" compact />
-        </el-form-item>
-        <el-form-item label="类型">
-          <el-select v-model="selectedType">
-            <el-option v-for="option in typeOptions" :key="option.value" :label="option.label" :value="option.value" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="状态">
-          <el-select v-model="selectedStatus">
-            <el-option v-for="option in statusOptions" :key="option.value" :label="option.label" :value="option.value" />
-          </el-select>
-        </el-form-item>
+      <div class="task-groups" role="group" aria-label="按任务类型查看">
+        <button v-for="type in taskTypes" :key="type" type="button" :data-task-type="type"
+          :aria-pressed="(selectedType ?? 'homework') === type" @click="selectedType = type">
+          {{ typeLabels[type] }} <span>{{ groupedTasks[type].length }}</span>
+        </button>
+        <button type="button" data-task-type="all" :aria-pressed="selectedType === '全部'" @click="selectedType = '全部'">
+          全部 <span>{{ allTasks.length }}</span>
+        </button>
+      </div>
+      <div class="filter-form" role="search" aria-label="筛选任务">
+        <el-input
+          v-model="searchKeyword"
+          aria-label="任务信息"
+          placeholder="搜索任务名称 / 章节 / 关联内容"
+          :prefix-icon="Search"
+          clearable
+          @keyup.enter="handleSearch"
+        />
+        <KnowledgeTagInput v-model="selectedKnowledge" compact title="匹配任一知识点" />
+        <el-select v-model="selectedStatus" aria-label="任务状态">
+          <el-option v-for="option in statusOptions" :key="option.value" :label="option.label" :value="option.value" />
+        </el-select>
         <div class="filter-actions">
           <el-button type="primary" :icon="Search" @click="handleSearch">搜索</el-button>
           <el-button :icon="Refresh" @click="handleReset">重置</el-button>
         </div>
-      </el-form>
+      </div>
     </el-card>
 
     <el-card class="table-card" shadow="never">
@@ -1156,14 +1162,17 @@ const batchDeleteTasks = async () => {
       </div>
 
       <el-table
+        ref="taskTable"
         class="task-table"
+        height="100%"
+        scrollbar-always-on
         :data="pagedTasks"
         row-key="id"
-        empty-text="暂无任务数据"
+        :empty-text="loading ? '正在加载任务…' : selectedType === '全部' ? '暂无匹配任务' : '暂无匹配的' + typeLabels[selectedType ?? 'homework'] + '任务'"
         @selection-change="handleSelectionChange"
       >
-        <el-table-column type="selection" width="54" align="center" />
-        <el-table-column label="任务名称" min-width="230">
+        <el-table-column type="selection" width="40" align="center" />
+        <el-table-column label="任务名称" min-width="156">
           <template #default="{ row }">
             <div class="task-title-cell">
               <strong>{{ row.title }}</strong>
@@ -1175,21 +1184,22 @@ const batchDeleteTasks = async () => {
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="类型" width="116" align="center">
-          <template #default="{ row }">
-            <span class="type-tag" :class="getTypeMeta(row.type).className">{{ getTypeMeta(row.type).label }}</span>
-          </template>
+        <el-table-column v-if="selectedType === '全部'" label="类型" width="82" align="center">
+          <template #default="{ row }">{{ typeLabel(row.type) }}</template>
         </el-table-column>
         <el-table-column v-if="!teaching.classId" prop="className" label="教学班 · 学期" min-width="190" show-overflow-tooltip />
-        <el-table-column label="起止时间" min-width="190">
-          <template #default="{ row }">{{ row.startTime || '待设置' }} 至 {{ row.deadline || '待设置' }}</template>
+        <el-table-column label="起止时间" width="184">
+          <template #default="{ row }">
+            <div class="task-time">{{ row.startTime || '待设置' }}</div>
+            <div class="task-time">至 {{ row.deadline || '待设置' }}</div>
+          </template>
         </el-table-column>
-        <el-table-column label="状态" width="110" align="center">
+        <el-table-column label="状态" width="90" align="center">
           <template #default="{ row }">
             <span class="status-tag" :class="getStatusMeta(row.status).className">{{ getStatusMeta(row.status).label }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="完成率" min-width="150">
+        <el-table-column label="完成率" min-width="130">
           <template #default="{ row }">
             <span v-if="row.statsUnavailable">统计暂不可用</span>
             <div v-else class="progress-cell">
@@ -1198,24 +1208,24 @@ const batchDeleteTasks = async () => {
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="是否计分" width="120" align="center">
+        <el-table-column label="是否计分" width="90" align="center">
           <template #default="{ row }">
             <span class="grade-publish-tag" :class="row.scoreEnabled ? 'is-counted' : 'is-not-counted'">{{ row.scoreEnabled ? '计入总评' : '不计入总评' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" min-width="300" align="center" fixed="right">
+        <el-table-column label="操作" width="244" align="center" fixed="right">
           <template #default="{ row }">
             <div class="table-actions">
               <el-button plain type="primary" size="small" @click="viewTask(row)">查看</el-button>
               <el-button plain type="primary" size="small" @click="openDetail(row)">详情</el-button>
               <el-button
                 v-if="row.status !== 'draft' && !row.gradePublished"
-                plain type="success" size="small" :icon="Promotion" @click="gradeTargets = [row.id]"
+                plain type="primary" size="small" :icon="Promotion" @click="gradeTargets = [row.id]"
               >
                 发布成绩
               </el-button>
-              <el-button v-else-if="row.gradePublished" plain type="success" size="small" :icon="Promotion" disabled>已发布</el-button>
-              <el-button v-else plain type="success" size="small" :icon="Promotion" disabled title="完成批改后可发布">发布成绩</el-button>
+              <el-button v-else-if="row.gradePublished" plain type="primary" size="small" :icon="Promotion" disabled>已发布</el-button>
+              <el-button v-else plain type="primary" size="small" :icon="Promotion" disabled title="完成批改后可发布">发布成绩</el-button>
               <el-button v-if="row.type !== 'exam'" plain type="danger" size="small" @click="confirmDanger(
                 `确认删除任务“${row.title}”吗？删除后无法恢复。`,
                 () => deleteTask(row),
@@ -1446,15 +1456,17 @@ const batchDeleteTasks = async () => {
 
 <style scoped>
 .task-page {
-  min-height: calc(100vh - 56px);
-  padding: 24px 28px 28px;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 18px 28px;
   background: #f5f7f8;
   box-sizing: border-box;
   color: #20363e;
 }
 
 .page-title {
-  margin: 0 0 16px;
+  margin: 0 0 12px;
   color: #20363e;
   font-size: 22px;
   font-weight: 600;
@@ -1470,53 +1482,51 @@ const batchDeleteTasks = async () => {
 }
 
 .filter-card {
-  margin-bottom: 16px;
+  flex: none;
+  margin-bottom: 12px;
 }
 
 .filter-card :deep(.el-card__body) {
-  padding: 26px 28px;
+  padding: 0 18px 14px;
 }
+
+.task-groups {
+  display: flex;
+  gap: clamp(18px, 2vw, 32px);
+  overflow-x: auto;
+  border-bottom: 1px solid #dfe9e8;
+  margin-bottom: 12px;
+}
+.task-groups button {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  flex-shrink: 0;
+  padding: 15px 0 13px;
+  color: #455a60;
+  font-size: 15px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: transparent;
+  cursor: pointer;
+}
+.task-groups button span { font-size: 13px; font-variant-numeric: tabular-nums }
+.task-groups button:hover { color: var(--el-color-primary) }
+.task-groups button[aria-pressed="true"] { color: #066f63; border-color: #078271; font-weight: 600 }
+.task-groups button:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px }
+.task-time { white-space: nowrap; font-variant-numeric: tabular-nums }
 
 .filter-form {
   display: grid;
-  grid-template-columns: minmax(230px, 1fr) minmax(164px, .9fr) repeat(2, minmax(115px, .6fr)) auto;
-  align-items: end;
-  gap: 18px 24px;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(115px, .55fr) auto;
+  gap: 12px;
+  align-items: center;
 }
 
-.filter-form :deep(.el-form-item) {
-  margin-bottom: 0;
-}
-
-.filter-form :deep(.el-form-item__label) {
-  color: #20363e;
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.filter-form :deep(.el-input__wrapper),
-.filter-form :deep(.el-select__wrapper) {
-  min-height: 44px;
-  border-radius: 5px;
-  box-shadow: 0 0 0 1px #dce4f0 inset;
-}
-
-.filter-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 14px;
-}
-
+.filter-form > * { min-width: 0; }
+.filter-actions { display: flex; gap: 10px; }
 .filter-actions :deep(.el-button),
-.table-toolbar :deep(.el-button) {
-  height: 44px;
-  border-radius: 5px;
-  font-weight: 700;
-}
-
-.filter-actions :deep(.el-button) {
-  width: 86px;
-}
+.table-toolbar :deep(.el-button) { margin: 0; }
 
 .filter-actions :deep(.el-button--primary),
 .table-toolbar :deep(.el-button--primary),
@@ -1532,17 +1542,27 @@ const batchDeleteTasks = async () => {
   border-color: var(--el-color-primary);
 }
 
-.table-card :deep(.el-card__body) {
-  padding: 0;
-  overflow-x: auto;
+.table-card {
+  flex: 1 0 260px;
+  min-height: 0;
 }
+
+.table-card :deep(.el-card__body) {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  height: 100%;
+  padding: 0;
+}
+
+.task-table :deep(.el-scrollbar__wrap) { overscroll-behavior: contain; }
 
 .table-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 22px 24px;
+  padding: 12px 18px;
   border-bottom: 1px solid #edf1f7;
 }
 
@@ -1550,20 +1570,14 @@ const batchDeleteTasks = async () => {
 .toolbar-summary {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 10px;
   flex-wrap: wrap;
-}
-
-.table-toolbar :deep(.el-button) {
-  padding: 0 20px;
 }
 
 .toolbar-summary {
   flex: 1;
   justify-content: flex-end;
   gap: 18px;
-  min-height: 44px;
-  padding-right: 8px;
 }
 
 .summary-pill {
@@ -1586,12 +1600,13 @@ const batchDeleteTasks = async () => {
 }
 
 .summary-pill.is-danger strong {
-  color: #e11d48;
+  color: #20363e;
 }
 
+.task-table :deep(.cell) { padding-inline: 8px }
 .task-table :deep(.el-table__header th) {
-  height: 56px;
-  background: #fbfdff;
+  height: 42px;
+  background: #f3f7f7;
   color: #20363e;
   font-size: 14px;
   font-weight: 700;
@@ -1624,7 +1639,6 @@ const batchDeleteTasks = async () => {
 .task-title-cell summary { cursor: pointer; width: fit-content; color: var(--el-color-primary) }
 .task-title-cell summary:hover { text-decoration: underline }
 
-.type-tag,
 .status-tag {
   display: inline-flex;
   align-items: center;
@@ -1637,12 +1651,6 @@ const batchDeleteTasks = async () => {
   font-weight: 700;
 }
 
-.type-reading { background: #eaf7f5; color: #147c73; }
-.type-video { background: #eef5ff; color: #2563eb; }
-.type-checkin { background: #ecfdf5; color: #15803d; }
-.type-homework { background: #fff1f2; color: #be123c; }
-.type-exam { background: #f0f9ff; color: #0369a1; }
-
 .status-draft { background: #f1f5f9; color: #64748b; }
 .status-published { background: #eaf7f5; color: #147c73; }
 .status-ending { background: #fff7ed; color: #c2410c; }
@@ -1652,11 +1660,12 @@ const batchDeleteTasks = async () => {
 
 .grade-publish-tag {
   display: inline-flex;
+  white-space: nowrap;
   min-width: 58px;
   height: 26px;
   align-items: center;
   justify-content: center;
-  padding: 0 8px;
+  padding: 0 5px;
   border-radius: 5px;
   font-size: 12px;
   font-weight: 700;
@@ -1667,7 +1676,7 @@ const batchDeleteTasks = async () => {
 
 .progress-cell {
   display: grid;
-  grid-template-columns: minmax(70px, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
 }
@@ -1688,6 +1697,7 @@ const batchDeleteTasks = async () => {
 }
 
 .table-actions :deep(.el-button) {
+  padding-inline: 6px;
   margin: 0;
   border-radius: 6px;
 }
@@ -1697,7 +1707,7 @@ const batchDeleteTasks = async () => {
   align-items: center;
   justify-content: space-between;
   gap: 18px;
-  padding: 24px 26px 26px;
+  padding: 10px 18px;
   border-top: 1px solid #edf1f7;
 }
 
@@ -1709,19 +1719,15 @@ const batchDeleteTasks = async () => {
 
 .task-pagination :deep(.el-pagination) {
   --el-pagination-font-size: 14px;
-  --el-pagination-button-width: 36px;
-  --el-pagination-button-height: 36px;
+  --el-pagination-button-width: 32px;
+  --el-pagination-button-height: 32px;
   --el-pagination-button-bg-color: #ffffff;
   --el-pagination-hover-color: var(--el-color-primary);
   flex-wrap: wrap;
   justify-content: flex-end;
 }
 
-.task-pagination :deep(.el-select__wrapper),
-.task-pagination :deep(.el-input__wrapper) {
-  height: 36px;
-  min-height: 36px;
-}
+
 
 
 .task-knowledge-panel {
@@ -2656,24 +2662,25 @@ const batchDeleteTasks = async () => {
   padding: 12px 24px 20px;
 }
 
-@media (max-width: 1400px) {
-  .filter-form {
-    grid-template-columns: repeat(3, minmax(180px, 1fr));
-  }
+@media (max-width: 1180px), (max-height: 780px) {
+  .task-page { padding: 10px 16px; }
+  .page-title { margin-bottom: 8px; font-size: 20px; }
+  .task-groups { margin-bottom: 10px; }
+  .task-groups button { padding-block: 10px; }
+  .filter-card { margin-bottom: 10px; }
+  .filter-card :deep(.el-card__body) { padding: 0 14px 10px; }
+  .table-toolbar, .task-pagination { padding: 8px 14px; }
+}
 
-  .table-toolbar {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .toolbar-summary {
-    justify-content: flex-start;
-  }
+@media (max-width: 1000px) {
+  .filter-form { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .filter-actions { justify-content: flex-end; }
+  .table-toolbar, .task-pagination { flex-wrap: wrap; gap: 8px; }
+  .toolbar-summary { flex: none; }
+  .table-card { flex-basis: 340px; }
 }
 
 @media (max-width: 900px) {
-  .task-page { padding: 18px; }
-  .filter-form,
   .task-form,
   .task-scope-panel,
   .task-form-grid,
@@ -2724,16 +2731,11 @@ const batchDeleteTasks = async () => {
     flex-direction: column;
   }
 
-  .toolbar-actions,
-  .toolbar-summary,
-  .task-pagination,
   .dialog-actions {
     align-items: stretch;
     flex-direction: column;
   }
 
-  .toolbar-actions :deep(.el-button),
-  .filter-actions :deep(.el-button),
   .dialog-actions :deep(.el-button) {
     width: 100%;
   }

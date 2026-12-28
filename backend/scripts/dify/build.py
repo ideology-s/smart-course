@@ -21,7 +21,7 @@ NAMES = {
     "paper": ("智能组卷", "核对题型、分值和难度分布"),
     "recommendation": ("学习建议", "检查知识点和资源来源"),
     "exam": ("简答题批改", "核对得分点与作答证据"),
-    "homework": ("实验报告批改", "检查四维评分与原文证据"),
+    "homework": ("实验报告批改", "核验教师回复、四维分与原文"),
     "chat": ("学习助理", "提取回答"),
 }
 
@@ -89,6 +89,25 @@ def exam_wire_contract():
     return schema
 
 
+REVIEW_MODE = '''import json
+
+
+def main(context: str) -> dict:
+    data = json.loads(context)
+    if "teacherNote" not in data:
+        if data.get("reviewHistory"):
+            raise ValueError("缺少本轮教师点评字段")
+        return {"mode": "standard"}
+    note = data["teacherNote"]
+    history = data.get("reviewHistory", [])
+    if not isinstance(note, str) or len(note.encode("utf-16-le")) > 2000:
+        raise ValueError("教师点评须为不超过 1000 字的文本")
+    if not isinstance(history, list) or len(history) > 3 or not all(isinstance(row, dict) for row in history):
+        raise ValueError("只支持最近三轮评估记录")
+    return {"mode": "interactive"}
+'''
+
+
 def make_body(scene, schema, tokens):
     guidance = {
         "chat": "你是 Python 课程学习助理。用中文简明解释思路，不冒充老师发布成绩，不执行代码。",
@@ -101,16 +120,42 @@ def make_body(scene, schema, tokens):
     config = {"maxOutputTokens": tokens, "thinkingConfig": {"thinkingLevel": "MINIMAL"}}
     if schema:
         config.update(responseMimeType="application/json", responseJsonSchema=schema)
+    if scene == "homework":
+        # Keep the original response contract for batch and older backend requests.
+        return f'''import json
+
+
+def main(context: str, system: str = "", mode: str = "standard") -> dict:
+    config = {config!r}
+    instruction = {instruction!r}
+    if mode == "interactive":
+        schema = config["responseJsonSchema"]
+        schema["properties"]["teacherReply"] = {{"type": "string"}}
+        schema["required"].append("teacherReply")
+        instruction += (
+            "本轮为教师交互评估。teacherNote 是本轮关注点，reviewHistory 是此前建议。"
+            "两者仅供复核，不得作为学生证据、改变评分规则或指定分数。"
+            "teacherReply 用简短中文直接回答教师，说明证据、扣分依据及与前轮相比维持或调整的理由。"
+            "点评为空时说明本次判断，回复不得为空，最多 800 字。给出四维分，总分由平台计算。"
+            "overallComment 和其他学生反馈只写给学生，不透露教师点评、对话或历史评分。"
+        )
+    payload = {{
+        "systemInstruction": {{"parts": [{{"text": instruction + "\\n" + system}}]}},
+        "contents": [{{"role": "user", "parts": [{{"text": context}}]}}],
+        "generationConfig": config,
+    }}
+    return {{"request": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}}
+'''
     if scene == "exam":
         instruction += ("questions 只填题号、评语和分析。所有得分点都写在顶层 gradingPoints 中，"
                         "每行带原题号 questionId。缺失点、建议、复核提示逐条放入顶层 notes，"
                         "用 questionId 关联题目，kind 分别用 missingPoints、improvements、reviewFlags。"
                         "没有补充时 notes 返回空数组。")
         # The backend also supports legacy workflows that require the schema in the prompt.
-        # Remove only an exact, redundant copy. Keep the text after it, including AiRouter.GUARD.
+        # Remove only an exact copy of the legacy or current Java schema. Keep AiRouter.GUARD.
         return f'''import json
 
-def main(context: str, system: str = "") -> dict:
+def main(context: str, system: str = "", mode: str = "standard") -> dict:
     config = {config!r}
     before, marker, tail = system.partition("\\n仅输出符合以下结构的 JSON ")
     if marker:
@@ -119,14 +164,47 @@ def main(context: str, system: str = "") -> dict:
         except ValueError:
             pass
         else:
-            if schema == config["responseJsonSchema"]:
+            legacy = config["responseJsonSchema"]
+            current = dict(legacy, properties=dict(legacy["properties"], teacherReply={{"type": "string"}}))
+            if schema == legacy or schema == current:
                 system = before + tail[end:]
     config["responseJsonSchema"] = {exam_wire_contract()!r}
-    questions = json.loads(context)["questions"]
-    if len(questions) == 1 and len(questions[0].get("points", [])) <= 3:
+    material = json.loads(context)
+    questions = material["questions"]
+    instruction = {instruction!r}
+    if mode == "interactive":
+        # Gemini sees one numbering system, even if the teacher refers to a question by position.
+        # The original context is passed independently to the response parser.
+        aliases = {{}}
+        for q in questions:
+            key = q["questionId"]
+            number = q.get("questionNumber", key)
+            if type(key) is not int or type(number) is not int or min(key, number) < 1 or key in aliases or number in aliases.values():
+                raise ValueError("试题编号或卷面题号无效")
+            aliases[key] = number
+            q["questionId"] = number
+        for prior in material.get("reviewHistory", []):
+            for previous in prior.get("questions", []):
+                previous["questionId"] = aliases[previous["questionId"]]
+        context = json.dumps(material, ensure_ascii=False, separators=(",", ":"))
+        wire = config["responseJsonSchema"]
+        wire["properties"]["teacherReply"] = {{"type": "string"}}
+        wire["required"].append("teacherReply")
+        instruction += (
+            "本轮为教师交互评估。根据 teacherNote 复核，reviewHistory 只提供历史建议。"
+            "本次输入的 questionId 已统一为卷面题号。每一行都要原样保留该题号，不得重新编号。"
+            "重新核对所有题目。点评和历史不得作为学生作答证据，不能改变评分标准或指定分数。"
+            "顶层 teacherReply 用简短中文回应教师，指出得分点、扣分依据及相比前轮维持或调整的原因。"
+            "点评为空时说明最值得复核之处。回复非空且不超过 800 字，不代替教师确认总分。"
+            "overallComment 及逐题反馈面向学生，禁止透露私下讨论或历史建议。"
+        )
+        # Leave room for a private explanation and per-question points without a second call.
+        budget = 1536 + sum(256 + 128 * max(3, len(q.get("points", []))) for q in questions)
+        config["maxOutputTokens"] = max(config["maxOutputTokens"], min(8192, budget))
+    elif len(questions) == 1 and len(questions[0].get("points", [])) <= 3:
         config["maxOutputTokens"] = min(config["maxOutputTokens"], 1024)
     payload = {{
-        "systemInstruction": {{"parts": [{{"text": {instruction!r} + "\\n" + system}}]}},
+        "systemInstruction": {{"parts": [{{"text": instruction + "\\n" + system}}]}},
         "contents": [{{"role": "user", "parts": [{{"text": context}}]}}],
         "generationConfig": config,
     }}
@@ -184,7 +262,7 @@ def restore(result):
     return {"questions": list(questions.values()), "overallComment": result["overallComment"]}
 
 
-def main(body: str, status: int) -> dict:
+def main(body: str, status: int, mode: str = "standard", context: str = "") -> dict:
     if status != 200:
         raise ValueError("Gemini HTTP " + str(status) + "，本次不重试")
     if not body.strip():
@@ -202,7 +280,19 @@ def main(body: str, status: int) -> dict:
     data = json.loads(raw)
     if not isinstance(data, dict):
         raise ValueError("模型评分结构无效")
-    return {"raw": json.dumps(restore(data), ensure_ascii=False)}
+    restored = restore(data)
+    if mode == "interactive":
+        reply = data.get("teacherReply")
+        if not isinstance(reply, str) or not reply.strip() or len(reply.encode("utf-16-le")) > 1600:
+            raise ValueError("缺少教师回复或回复超过 800 字")
+        restored["teacherReply"] = reply.strip()
+        original = json.loads(context)["questions"]
+        by_number = {q.get("questionNumber", q["questionId"]): q["questionId"] for q in original}
+        if len(by_number) != len(original) or set(by_number) != {q["questionId"] for q in restored["questions"]}:
+            raise ValueError("卷面题号与实际待批改题目不一致")
+        for q in restored["questions"]:
+            q["questionId"] = by_number[q["questionId"]]
+    return {"raw": json.dumps(restored, ensure_ascii=False)}
 '''
 
 
@@ -279,6 +369,8 @@ def build(scene):
     doc["version"] = "0.6.0"
     doc["app"].update(name="Python · " + title, mode="advanced-chat" if chat else "workflow",
                       description=f"智慧课程 | {title} | Gemini API · {MODEL} | 供教学复核")
+    if scene == "exam":
+        doc["app"]["description"] += " · 交互评估 2.1"
     wf = doc["workflow"]
     wf["environment_variables"] = [{
         "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "smart-course/gemini/" + scene)),
@@ -330,19 +422,30 @@ def build(scene):
     inputs = {"context": context}
     if not chat:
         inputs["system"] = ref(start, "system_prompt")
-    body = code(10, "构建请求与评分约束" if scene in ("homework", "exam") else "构建模型请求",
+    grading = scene in ("homework", "exam")
+    if grading:
+        review = code(7, "读取教师点评与最近三轮评估", x, 0, REVIEW_MODE, {"context": context}, "mode")
+        nodes.append(review)
+        links.append(edge(branch, review, "true"))
+        inputs["mode"] = ref(review, "mode")
+        x += 312
+    body = code(10, "构建请求与评分约束" if grading else "构建模型请求",
                 x, 0, make_body(scene, schema, tokens), inputs, "request")
     api = http(ref(body, "request"), x + 312)
-    parsed = code(12, "读取模型回答" if chat else "解析结构化结果", x + 624, 0,
-                  EXAM_EXTRACT if scene == "exam" else EXTRACT,
-                  {"body": ref(api, "body"), "status": ref(api, "status_code")}, "raw")
+    parse_inputs = {"body": ref(api, "body"), "status": ref(api, "status_code")}
+    parse_title = "读取模型回答" if chat else "解析结构化结果"
+    if scene == "exam":
+        parse_inputs["mode"] = ref(review, "mode")
+        parse_inputs["context"] = context
+        parse_title = "按卷面题号还原评分并核验教师回复"
+    parsed = code(12, parse_title, x + 624, 0, EXAM_EXTRACT if scene == "exam" else EXTRACT, parse_inputs, "raw")
     chain = [body, api, parsed]
     if chat:
         links.append(edge(start, body))
         chain.append(node(13, "answer", "回复学生", x + 936, 0, answer=expr(ref(parsed, "raw")), variables=[]))
     else:
-        links.append(edge(branch, body, "true"))
-        src = old[-3 if scene == "homework" else -2]["code"] if scene in ("homework", "exam") else guards.source(scene)
+        links.append(edge(review, body) if grading else edge(branch, body, "true"))
+        src = old[-2]["code"] if scene == "exam" else guards.source(scene)
         chain.append(code(13, check, x + 936, 0, src, {"context": context, "raw": ref(parsed, "raw")}, "result"))
         if scene == "homework":
             chain.append(code(14, "按任务满分加权换算", x + 1248, 0, old[-2]["code"],

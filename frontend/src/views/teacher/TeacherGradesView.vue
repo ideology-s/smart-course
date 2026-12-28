@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useListTable } from '../../composables/useListTable'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { Download, Refresh, Search, Promotion } from '@element-plus/icons-vue'
@@ -172,10 +173,12 @@ async function download() {
   catch(e){ElMessage.error(errorText(e))}
   finally{downloading.value=false}
 }
+const listMode = computed(() => !classId.value || ['student', 'tasks', 'mastery'].includes(tab.value))
+useListTable(tab, page, pageSize, taskPage, book, taskRows)
 </script>
 
 <template>
-  <div class="sc-page grades">
+  <div class="sc-page grades" :class="{ 'list-page': listMode }">
     <header class="sc-head">
       <div class="heading"><h1>成绩管理</h1>
       </div>
@@ -193,9 +196,9 @@ async function download() {
         <el-button v-else-if="book && tab==='student'" type="primary" @click="switchTab('tasks')">管理任务成绩</el-button>
       </div>
     </header>
-    <section v-if="!classId" class="sc-panel">
+    <section v-if="!classId" class="sc-panel list-stack">
       <div class="sc-head"><h2>选择教学班</h2></div>
-      <el-table :data="scopedClasses" row-key="id" empty-text="当前学期暂无可管理的教学班">
+      <el-table ref="listTable" class="list-table" height="100%" scrollbar-always-on :data="scopedClasses" row-key="id" empty-text="当前学期暂无可管理的教学班">
         <el-table-column label="教学班" prop="className" min-width="195"/>
         <el-table-column label="学期" prop="semester" min-width="120" />
         <el-table-column label="班级人数" width="120" align="right"><template #default="{row}">{{fmt(row.studentCount)}}</template></el-table-column>
@@ -217,15 +220,15 @@ async function download() {
         <div><span>优秀率</span><strong>{{pct(stats.excellentRate)}}</strong></div>
         <div><span>待批改 / 待发布</span><strong>{{stats.pending}} <small>/ {{stats.ready}} 份</small></strong></div>
       </section>
-      <section class="sc-panel grid-panel">
+      <section class="sc-panel grid-panel" :class="{ 'list-stack': listMode }">
         <nav aria-label="成绩管理功能">
           <button v-for="(label,key) in tabs" :key="key" type="button" :aria-pressed="tab===key" @click="switchTab(key)">{{label}}</button>
         </nav>
         <template v-if="tab==='mastery'">
-          <MasteryPanel :key="revision" :class-id="classId" :task-id="current.taskId"/>
+          <MasteryPanel fit-list :key="revision" :class-id="classId" :task-id="current.taskId"/>
         </template>
         <WeightForm v-else-if="tab==='weights'" :book="book" @saved="saved" />
-        <div v-else v-loading="pending" class="results">
+        <div v-else v-loading="pending" class="results" :class="{ 'list-stack': listMode }">
           <div v-if="tab==='tasks' && task" class="sc-head">
             <h2>{{task.taskTitle}}</h2>
             <div class="sc-tools">
@@ -264,7 +267,7 @@ async function download() {
               <span>共 {{taskRows.length}} 项任务</span>
               <el-button plain type="primary" :disabled="!selected.length" @click="targets=selected.map(t=>t.taskId)">批量发布成绩{{selected.length?'（'+selected.length+'）':''}}</el-button>
             </div>
-            <el-table :data="taskRows.slice((taskPage-1)*10,taskPage*10)" row-key="taskId" empty-text="暂无符合条件的教学任务" @selection-change="selected=$event">
+            <el-table ref="listTable" class="list-table" height="100%" scrollbar-always-on :data="taskRows.slice((taskPage-1)*10,taskPage*10)" row-key="taskId" empty-text="暂无符合条件的教学任务" @selection-change="selected=$event">
               <el-table-column type="selection" width="42" :selectable="(r:BookTask)=>!r.published" />
               <el-table-column fixed prop="taskTitle" label="任务名称" min-width="204" show-overflow-tooltip>
                 <template #default="{row}">
@@ -292,7 +295,7 @@ async function download() {
             <el-pagination v-if="taskRows.length>10" :total="taskRows.length" :page-size="10" v-model:current-page="taskPage" layout="total, prev, pager, next"/>
           </template>
           <template v-else>
-            <el-table :key="task?.taskId || 'student'" :data="book.students" row-key="studentId" empty-text="没有符合条件的学生"
+            <el-table ref="listTable" class="list-table" height="100%" scrollbar-always-on :key="task?.taskId || 'student'" :data="book.students" row-key="studentId" empty-text="没有符合条件的学生"
               :default-sort="current.sort ? {prop:'metric',order:current.sort==='desc'?'descending':'ascending'} : undefined" @sort-change="sortColumn">
               <el-table-column prop="studentNo" label="学号" fixed width="132" show-overflow-tooltip/>
               <el-table-column prop="name" label="姓名" fixed width="115" show-overflow-tooltip>
@@ -351,6 +354,14 @@ async function download() {
 .totals small{color:#506769;font-size:16px;font-weight:400}
 .grade-method p{line-height:1.65;margin:0 0 10px}.grade-method p:last-child{margin:0}
 .grid-panel{padding-top:0}
+.grades.list-page .grid-panel { padding-top:0; }
+.list-page nav { margin-bottom:12px; }
+.list-page .scope { margin:0 0 10px; }
+@media (max-height: 800px) {
+  .list-page .totals { padding-block:9px; }
+  .list-page nav button { padding-block:11px; }
+  .list-page .filters { margin-bottom:9px; }
+}
 nav{display:flex;gap:30px;border-bottom:1px solid #dfe9e8;margin-bottom:20px}
 nav button{font-size:15px;color:#455a60;padding:17px 0 15px;border:0;border-bottom:3px solid transparent;background:transparent}
 nav button[aria-pressed=true]{font-weight:600;color:#066f63;border-color:#078271}

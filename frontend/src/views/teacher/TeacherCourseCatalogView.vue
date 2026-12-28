@@ -802,7 +802,7 @@ const goCourseHome = () => {
 
 <style scoped>
 .course-catalog-page {
-  min-height: calc(100vh - 56px);
+  min-height: 100%;
   padding: 24px 28px 28px;
   background: #f5f7f8;
   box-sizing: border-box;
@@ -856,11 +856,11 @@ const goCourseHome = () => {
 }
 
 .catalog-toolbar-card {
-  margin-bottom: 22px;
+  margin-bottom: 14px;
 }
 
 .catalog-toolbar-card :deep(.el-card__body) {
-  padding: 22px 24px;
+  padding: 12px 18px;
 }
 
 .catalog-toolbar {
@@ -887,7 +887,7 @@ const goCourseHome = () => {
 
 .catalog-workspace {
   display: grid;
-  grid-template-columns: 420px minmax(0, 1fr);
+  grid-template-columns: clamp(320px, 38%, 420px) minmax(0, 1fr);
   gap: 22px;
   align-items: stretch;
 }
@@ -1222,10 +1222,18 @@ const goCourseHome = () => {
   --el-button-hover-bg-color: var(--el-color-primary-dark-2);
   --el-button-hover-border-color: var(--el-color-primary-dark-2);
 }
-@media (max-width: 1180px) {
-  .catalog-workspace {
-    grid-template-columns: 1fr;
-  }
+@media (min-width: 1061px) {
+  .course-catalog-page { display:flex; flex-direction:column; height:100%; padding-block:16px; }
+  .catalog-toolbar-card { flex:none; }
+  .catalog-workspace { flex:1 0 300px; min-height:0; grid-template-rows:minmax(0, 1fr); }
+  .catalog-tree-card :deep(.el-card__body) { height:100%; display:grid; grid-template-rows:auto minmax(0, 1fr); }
+  .catalog-detail-card :deep(.el-card__body) { height:100%; overflow:auto; }
+  .catalog-tree { overflow:auto; }
+  .detail-header { position:sticky; top:0; background:white; z-index:1; }
+}
+@media (max-width: 1060px) {
+  .catalog-workspace { grid-template-columns: minmax(0,1fr); }
+  .catalog-tree { max-height: 44vh; overflow:auto; }
 }
 
 @media (max-width: 760px) {

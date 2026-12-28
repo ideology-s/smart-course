@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useListTable } from '../../composables/useListTable'
 import {computed,watch,ref,nextTick} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import {detail,marker,download,videoURL,clock,pct,stamp,type Bucket,type Detail,type Params,type Marker} from '../../api/videoStudy'
@@ -83,6 +84,7 @@ function resetSearch(){
 }
 function point(kind:'start'|'end'){form.value[kind]=Number((player.value?.currentTime||0).toFixed(2))}
 async function showMarkers(){list.value='marks';await nextTick();document.getElementById('study-breakdown')?.scrollIntoView({block:'start'})}
+useListTable(page, query, state)
 </script>
 <template>
 <div class="vs-head">
@@ -181,7 +183,7 @@ async function showMarkers(){list.value='marks';await nextTick();document.getEle
       </div>
      </div><el-empty v-else description="暂无匹配的学生或时间片"/>
     </template>
-    <el-table v-else :data="box.rows" empty-text="暂无匹配的学生">
+    <el-table v-else ref="listTable" max-height="58vh" scrollbar-always-on :data="box.rows" empty-text="暂无匹配的学生">
       <el-table-column prop="person.number" label="学号" width="105"/><el-table-column prop="person.name" label="姓名" width="90"/>
       <el-table-column label="进度 / 状态" width="135"><template #default="{row}">{{pct(row.progress.percent)}} · {{row.progress.complete?'已完成':row.progress.covered?'学习中':'未开始'}}</template></el-table-column>
       <el-table-column label="有效播放" width="93"><template #default="{row}">{{clock(row.progress.seconds)}}</template></el-table-column>

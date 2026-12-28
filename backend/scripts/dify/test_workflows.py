@@ -91,7 +91,8 @@ class WorkflowTests(unittest.TestCase):
     def test_exam_prompt_retains_rules_and_drops_only_exact_duplicate(self):
         step = steps("exam")[10]
         schema = build.contract("exam")[3]
-        for spec, duplicate in [(schema, True), ({"type": "string"}, False)]:
+        current = dict(schema, properties=dict(schema["properties"], teacherReply={"type": "string"}))
+        for spec, duplicate in [(schema, True), (current, True), ({"type": "string"}, False)]:
             suffix = "\n仅输出符合以下结构的 JSON " + json.dumps(spec)
             system = "教师要求" + suffix + "\n材料处理规则"
             payload = json.loads(run(step, context='{"questions":[{"points":[]}]}', system=system)["request"])
@@ -167,6 +168,87 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaises((ValueError, AssertionError)):
             checked()
 
+    def test_exam_dialogue_keeps_question_numbers_and_private_reply_separate(self):
+        flow = steps("exam")
+        for index in (10, 12):
+            selectors = {v["variable"]: v["value_selector"] for v in flow[index]["data"]["variables"]}
+            self.assertEqual(selectors["mode"], [flow[7]["id"], "mode"])
+        question = dict(questionId=81, questionNumber=8, stem="列表可变吗？", studentAnswer="列表可变。", maxScore=5,
+                        points=[dict(name="判断", maxScore=5)])
+        prior = dict(teacherNote="核对第八题", teacherReply="有明确判断", score=5, overallComment="回答正确",
+                     questions=[dict(questionId=81, score=5, comment="正确")])
+        answer = dict(questions=[dict(questionId=81, comment="正确", analysis="准确判断可变性")],
+                      gradingPoints=[dict(questionId=81, name="判断", maxScore=5, score=5,
+                                          evidence="列表可变", reason="判断准确", issue="无")],
+                      notes=[], overallComment="回答正确", teacherReply="第八题有明确判断，维持给分。")
+        for extra in ({}, dict(teacherNote=""), dict(teacherNote="第 8 题是否扣分？", reviewHistory=[prior])):
+            with self.subTest(extra=extra):
+                data = dict(questions=[question], **extra)
+                context = run(flow[3], context=json.dumps(data))["context"]
+                mode = run(flow[7], context=context)
+                interactive = "teacherNote" in extra
+                req = json.loads(run(flow[10], context=context, **mode)["request"])
+                sent = json.loads(req["contents"][0]["parts"][0]["text"])
+                self.assertEqual(sent["questions"][0]["questionId"], 8 if interactive else 81)
+                if "reviewHistory" in sent:
+                    self.assertEqual(sent["reviewHistory"][0]["questions"][0]["questionId"], 8)
+                self.assertEqual(json.loads(context), data)
+                self.assertNotIn("有明确判断", req["systemInstruction"]["parts"][0]["text"])
+                config = req["generationConfig"]
+                self.assertEqual("teacherReply" in config["responseJsonSchema"]["required"], interactive)
+                self.assertEqual("teacherReply" in config["responseJsonSchema"]["properties"], interactive)
+                self.assertEqual(config["maxOutputTokens"], build.contract("exam")[2] if interactive else 1024)
+                wire_answer = json.loads(json.dumps(answer))
+                for row in wire_answer["questions"] + wire_answer["gradingPoints"]:
+                    row["questionId"] = sent["questions"][0]["questionId"]
+                frame = {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(wire_answer)}]}}]}
+                parsed = run(flow[12], status=200, body=json.dumps(frame), context=context, **mode)
+                result = json.loads(run(flow[13], context=context, **parsed)["result"])
+                self.assertEqual(result.get("teacherReply"), answer["teacherReply"] if interactive else None)
+                self.assertEqual(result["overallComment"], answer["overallComment"])
+                self.assertEqual(result["questions"][0]["questionId"], 81)
+                self.assertEqual(result["questions"][0]["score"], 5)
+                self.assertNotIn("teacherReply", result["questions"][0])
+                self.assertNotIn("teacherNote", result)
+                self.assertNotIn("reviewHistory", result)
+
+    def test_exam_maps_display_numbers_without_guessing_database_ids(self):
+        flow = steps("exam")
+        questions = [dict(questionId=92001, questionNumber=1), dict(questionId=1, questionNumber=8)]
+        def parse(numbers):
+            answer = dict(questions=[dict(questionId=n, comment="正确", analysis="判断准确") for n in numbers],
+                          gradingPoints=[dict(questionId=n, name="判断") for n in numbers],
+                          notes=[dict(questionId=numbers[0], kind="improvements", text="举例")],
+                          overallComment="正确", teacherReply="按卷面题号复核")
+            frame = {"candidates":[{"finishReason":"STOP", "content":{"parts":[{"text":json.dumps(answer)}]}}]}
+            parsed = run(flow[12], status=200, body=json.dumps(frame), mode="interactive",
+                         context=json.dumps(dict(questions=questions)))
+            return json.loads(parsed["raw"])["questions"]
+        rows = parse([8, 1])
+        self.assertEqual([row["questionId"] for row in rows], [1, 92001])
+        self.assertEqual(rows[0]["improvements"], ["举例"])
+        for ids in ([1], [1, 2], [1, 92001], [1, 1]):
+            with self.subTest(ids=ids), self.assertRaises(ValueError):
+                parse(ids)
+        with self.assertRaises(ValueError):
+            run(flow[10], context=json.dumps(dict(questions=[questions[0], dict(questionId=82, questionNumber=1)])),
+                mode="interactive")
+
+    def test_exam_dialogue_rejects_invalid_reply_and_uses_larger_multi_question_budget(self):
+        flow = steps("exam")
+        answer = dict(questions=[dict(questionId=3, comment="正确", analysis="判断准确")],
+                      gradingPoints=[dict(questionId=3, name="判断")], notes=[], overallComment="回答正确")
+        for extra in ({}, dict(teacherReply=" "), dict(teacherReply=123), dict(teacherReply="字" * 801)):
+            text = json.dumps(dict(answer, **extra))
+            reply = {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": text}]}}]}
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "教师回复"):
+                run(flow[12], body=json.dumps(reply), status=200, mode="interactive")
+        for n in (5, 40):
+            context = json.dumps(dict(questions=[dict(questionId=i+1) for i in range(n)], teacherNote=""))
+            req = json.loads(run(flow[10], context=context, mode="interactive")["request"])
+            self.assertGreater(req["generationConfig"]["maxOutputTokens"], build.contract("exam")[2])
+            self.assertLessEqual(req["generationConfig"]["maxOutputTokens"], 8192)
+
     def test_feedback(self):
         flow = steps("homework")
         text = "使用列表推导式统计正数"
@@ -187,6 +269,62 @@ class WorkflowTests(unittest.TestCase):
         result["dimensions"][0]["evidence"] = "伪造引用"
         with self.assertRaises((AssertionError, ValueError)):
             run(flow[13], context=ready["context"], raw=json.dumps(result))
+
+    def test_homework_interactive_and_batch_contracts(self):
+        flow = steps("homework")
+        self.assertEqual(flow[10]["data"]["variables"][-1]["value_selector"], [flow[7]["id"], "mode"])
+        record = dict(teacherNote="看边界条件", teacherReply="缺少空列表示例", score=40, overallComment="补齐边界")
+        for extra in ({}, dict(teacherNote=""), dict(teacherNote="请复核逻辑结构", reviewHistory=[record])):
+            with self.subTest(extra=extra):
+                data = dict(totalScore=50, weights=dict(R=30, L=25, K=30, I=15), knowledgePoints=[],
+                            submitText=[dict(location="正文", text="列表推导式筛选正数")], **extra)
+                prepared = run(flow[3], **run(flow[2], context=json.dumps(data)))
+                context = prepared["context"]
+                interactive = "teacherNote" in data
+                mode = run(flow[7], context=context)
+                self.assertEqual(mode["mode"], "interactive" if interactive else "standard")
+                req = json.loads(run(flow[10], context=context, system="按任务标准评分", **mode)["request"])
+                system = req["systemInstruction"]["parts"][0]["text"]
+                self.assertIn("按任务标准评分", system)
+                self.assertNotIn("请复核逻辑结构", system)
+                self.assertNotIn("缺少空列表示例", system)
+                self.assertEqual(json.loads(req["contents"][0]["parts"][0]["text"]), json.loads(context))
+                schema = req["generationConfig"]["responseJsonSchema"]
+                self.assertEqual("teacherReply" in schema["properties"], interactive)
+                self.assertEqual("teacherReply" in schema["required"], interactive)
+                answer = dict(overallComment="可以再举一例", knowledgePoints=[], suggestedScore=50,
+                              dimensions=[dict(dimensionCode=c, score=80, reason="方法恰当", evidence="筛选正数")
+                                          for c in "RLKI"])
+                if interactive:
+                    answer["teacherReply"] = "逻辑清楚，尚无边界示例。"
+                checked = run(flow[13], context=context, raw=json.dumps(answer))
+                value = json.loads(run(flow[14], context=context, **checked)["result"])
+                self.assertEqual(value["suggestedScore"], 40)
+                self.assertEqual(value.get("teacherReply"), answer.get("teacherReply"))
+                self.assertNotIn("reviewHistory", value)
+                self.assertNotIn("teacherNote", value)
+
+    def test_homework_rejects_invalid_dialogue_and_unsubstantiated_evidence(self):
+        flow = steps("homework")
+        for extra in (dict(teacherNote=None), dict(teacherNote="字" * 1001), dict(reviewHistory=[{}]),
+                      dict(teacherNote="复核", reviewHistory=[{}] * 4), dict(teacherNote="", reviewHistory="不合法")):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                run(flow[7], context=json.dumps(extra))
+        context = json.dumps(dict(teacherNote="检查边界条件", reviewHistory=[dict(teacherReply="以往回复")],
+                                  knowledgePoints=[dict(knowledgeNodeId=1)], submitText=[dict(text="列表筛选正数")]))
+        answer = dict(overallComment="补充示例", dimensions=[
+            dict(dimensionCode=c, score=80, reason="方法恰当", evidence="筛选正数") for c in "RLKI"],
+            knowledgePoints=[dict(knowledgeNodeId=1, coverageStatus="CORRECT", evidence="筛选正数")])
+        for extra in ({}, dict(teacherReply=" "), dict(teacherReply=123), dict(teacherReply="字" * 801)):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                run(flow[13], context=context, raw=json.dumps(dict(answer, **extra)))
+        answer["teacherReply"] = "建议补充示例"
+        run(flow[13], context=context, raw=json.dumps(answer))
+        for key, evidence in [("dimensions", "边界条件"), ("knowledgePoints", "以往回复")]:
+            answer[key][0]["evidence"] = evidence
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                run(flow[13], context=context, raw=json.dumps(answer))
+            answer[key][0]["evidence"] = "筛选正数"
 
 
 if __name__ == "__main__":

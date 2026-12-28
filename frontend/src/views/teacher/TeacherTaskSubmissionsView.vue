@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { ElMessageBox } from 'element-plus'
+import GradingDialogue from '../../components/teacher/GradingDialogue.vue'
 import ReviewBatch from '../../components/teacher/ReviewBatch.vue'
 import ReviewTools from '../../components/teacher/ReviewTools.vue'
 import ReportReview from '../../components/teacher/ReportReview.vue'
 import {read,send,path,type Desk,type ExamAdvice} from '../../api/grading'
 import QuestionStem from '../../components/shared/QuestionStem.vue'
-import { computed, inject, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '../../stores/user'
 import { teaching } from '../../stores/teaching'
@@ -142,7 +142,7 @@ function pickWork(id:number){
     selectedStatus.value='全部'
     selectedSubmission.value=next
     deskKey.value++
-    if(task.value.type==='exam')void loadSuggestion(true)
+    if(task.value.type==='exam')void loadSuggestion()
   }
 }
 function move(delta:number){
@@ -537,7 +537,10 @@ const loadTaskPage = async () => {
       : taskSubmissions.map((item) => mapTaskSubmission(item, nextTask))
 
     submissions.value = mergeClassStudentsWithSubmissions(classStudents, rawSubmissions, nextTask)
-    selectedSubmission.value = submissions.value.find(s => s.id === Number(route.query.studentId)) ?? submissions.value.find(s => s.attemptId && s.reviewStatus === 'ungraded') ?? submissions.value[0] ?? null
+    selectedSubmission.value = submissions.value.find(s => s.id === Number(route.query.studentId))
+      ?? submissions.value.find(s => s.reviewStatus === 'ungraded' && s.status !== 'missing'
+        && (s.attemptId || (nextTask.type === 'homework' && canGrade.value && s.submissionId)))
+      ?? submissions.value[0] ?? null
   } catch {
     if (taskId !== Number(route.params.taskId)) return
     taskContext.value = null
@@ -554,10 +557,11 @@ const formatDuration = (seconds: number) => {
   const restSeconds = seconds % 60
   return minutes ? `${minutes} 分 ${restSeconds} 秒` : `${restSeconds} 秒`
 }
-const getExamTotalScore = (submission: StudentSubmission) => submission.examQuestions.reduce((total, question) => total + (question.score ?? 0), 0)
-const getExamMaxScore = (submission: StudentSubmission) => submission.examQuestions.reduce((total, question) => total + question.maxScore, 0) || task.value.maxScore
-const getObjectiveScore = (submission: StudentSubmission) => submission.examQuestions.filter((question) => isObjectiveQuestion(question.type)).reduce((total, question) => total + (question.score ?? 0), 0)
-const getSubjectiveScore = (submission: StudentSubmission) => submission.examQuestions.filter((question) => !isObjectiveQuestion(question.type)).reduce((total, question) => total + (question.score ?? 0), 0)
+const sumMarks = (questions:ExamQuestion[],field:'score'|'maxScore'='score') =>
+  questions.reduce((total,q)=>total+Math.round((q[field]??0)*100),0)/100
+const getExamTotalScore = (submission: StudentSubmission) => sumMarks(submission.examQuestions)
+const getExamMaxScore = (submission: StudentSubmission) => sumMarks(submission.examQuestions,'maxScore') || task.value.maxScore
+const getObjectiveScore = (submission: StudentSubmission) => sumMarks(submission.examQuestions.filter(q=>isObjectiveQuestion(q.type)))
 const getPendingSubjectiveCount = (submission: StudentSubmission) => submission.examQuestions.filter((question) => !isObjectiveQuestion(question.type) && question.score === undefined).length
 const updateExamTotalScore = (submission: StudentSubmission) => {
   submission.score = getExamTotalScore(submission)
@@ -581,26 +585,58 @@ const handleTaskScore = (value: string, submission: StudentSubmission) => {
   submission.score = parseScore(value, task.value.maxScore)
 }
 const suggestionNotice = ref('')
+const examNote=ref('')
+const generatingExam=ref(false)
+const subjectiveOnly=ref(true)
+const examPaper=ref<HTMLElement>()
+const examDialogue=ref<HTMLElement>()
+const subjective=computed(()=>selectedSubmission.value?.examQuestions.filter(q=>!isObjectiveQuestion(q.type))??[])
+const examLocked=computed(()=>selectedSubmission.value?.reviewStatus==='graded'||examDesk.value?.state==='CONFIRMED'||!!examDesk.value?.confirmed)
+const examEditable=computed(()=>canGrade.value&&examDesk.value?.state!=='PUBLISHED')
+const examReason=computed(()=>{
+  if(!examEditable.value)return examDesk.value?.state==='PUBLISHED'?'成绩已发布，当前答卷仅供查看。':'当前答卷仅供查看。'
+  if(examLocked.value)return '评分已确认，发布前仍可手动修改。'
+  if(!examDesk.value?.rubric.enabled)return '智能批改已关闭，可在评分标准中开启。'
+  if(['GENERATING','PARSING'].includes(examDesk.value.state))return '正在批改这份答卷，请稍后刷新。'
+  if(subjective.value.every(q=>!q.studentAnswer.trim())&&examDesk.value.suggestion.suggestionId)
+    return '主观题均未作答，已按空答规则建议 0 分，未调用 AI。'
+  return examDesk.value.warning||''
+})
+function showQuestions(onlySubjective:boolean){
+  subjectiveOnly.value=onlySubjective
+  if(examPaper.value)examPaper.value.scrollTop=0
+}
+async function showBasis(){
+  showQuestions(true)
+  await nextTick()
+  examPaper.value?.querySelector('.ai-grading-reason')?.scrollIntoView({block:'nearest'})
+}
 let adviceVersion = 0
 
-async function loadSuggestion(savedOnly:boolean,reject=false){
+async function loadSuggestion(action:'read'|'generate'|'reject'='read'){
   const sub=selectedSubmission.value
-  if(!sub?.attemptId||taskContext.value?.type!=='exam'||!sub.examQuestions.some(q=>!isObjectiveQuestion(q.type)))return
-  if(!savedOnly&&sub.aiReviewed){
-    const accepted=await ElMessageBox.confirm('已有本次答卷的评分建议，重新生成将再次调用模型。','重新生成建议',
-      {confirmButtonText:'重新生成',cancelButtonText:'保留原建议'}).then(()=>true,()=>false)
-    if(!accepted||selectedSubmission.value!==sub||aiExamGradingLoading.value)return
-  }
+  if(!sub?.attemptId||taskContext.value?.type!=='exam'||!subjective.value.length)return
+  const current=examDesk.value
+  const teacherNote=examNote.value.trim()
+  if(action!=='read'&&(!current||aiExamGradingLoading.value||savingExam.value||!examEditable.value||examLocked.value))return
+  if(action==='generate'&&(examReason.value||(current?.suggestion.suggestionId&&!teacherNote)))return
   const version=++adviceVersion
   const route=path(task.value.id,sub.attemptId)
   aiExamGradingLoading.value=true
+  generatingExam.value=action==='generate'
   suggestionNotice.value=''
   try{
-    if(reject)await send(route+'/rejected',{share:false,revision:examDesk.value?.revision,suggestionId:examDesk.value?.suggestion.suggestionId})
-    else if(!savedOnly)await send(route+'/generate?force='+sub.aiReviewed)
+    const identity={revision:current?.revision,suggestionId:current?.suggestion.suggestionId}
+    if(action==='reject')await send(route+'/rejected',{...identity,share:false})
+    if(action==='generate')await send(route+'/generate?force='+!!identity.suggestionId,{...identity,teacherNote})
+    if(version!==adviceVersion)return
     const desk=await read<Desk>(route)
     if(version!==adviceVersion)return
     examDesk.value=desk
+    if(action==='generate'){
+      examNote.value=''
+      if(examDialogue.value)examDialogue.value.scrollTop=0
+    }
     shareExam.value=desk.confirmed?.share??false
     sub.aiReviewed=!!desk.suggestion.suggestionId
     for(const q of sub.examQuestions){
@@ -610,7 +646,7 @@ async function loadSuggestion(savedOnly:boolean,reject=false){
       q.aiReason=a?[a.comment,a.analysis].join(' '):undefined
     }
   }catch(error){if(version===adviceVersion)suggestionNotice.value=getErrorMessage(error,'未读取到建议，可继续人工评分。')}
-  finally{if(version===adviceVersion)aiExamGradingLoading.value=false}
+  finally{if(version===adviceVersion){aiExamGradingLoading.value=false;generatingExam.value=false}}
 }
 watch([selectedSubmission,canGrade],()=>{
   adviceVersion++
@@ -618,18 +654,21 @@ watch([selectedSubmission,canGrade],()=>{
   shareExam.value=false
   suggestionNotice.value=''
   aiExamGradingLoading.value=false
-  void loadSuggestion(true)
+  generatingExam.value=false
+  examNote.value=''
+  showQuestions(true)
+  if(examDialogue.value)examDialogue.value.scrollTop=0
+  void loadSuggestion()
 })
-function adoptScore(question?: ExamQuestion) {
+function adoptExam(score:boolean,comment:boolean,question?:ExamQuestion) {
   const submission = selectedSubmission.value
-  if (!canGrade.value || !submission) return
-  if (question && question.suggestedScore != null) {
-    question.score = question.suggestedScore
-    question.gradingSource = 'ai'
-    updateExamTotalScore(submission)
-  } else if (!question && submission.suggestedScore != null) {
-    submission.score = submission.suggestedScore
+  if (!examEditable.value || !submission || savingExam.value || aiExamGradingLoading.value) return
+  for(const q of question?[question]:subjective.value){
+    if(!q.advice)continue
+    if(score){q.score=q.advice.score;q.gradingSource='ai'}
+    if(comment)q.comment=q.advice.comment
   }
+  if(score)updateExamTotalScore(submission)
 }
 
 watch(() => route.params.taskId, () => {
@@ -652,7 +691,7 @@ const handleReset = () => {
 const savingExam = ref(false)
 const saveExam = async (finish: boolean) => {
   const submission = selectedSubmission.value
-  if (!canGrade.value || !submission?.attemptId || savingExam.value) return
+  if (!examEditable.value || !submission?.attemptId || savingExam.value || aiExamGradingLoading.value) return
   if (finish && getPendingSubjectiveCount(submission)) {
     showTeacherToast?.('请先完成所有主观题评分，或暂存评分后继续')
     return
@@ -679,7 +718,7 @@ const saveExam = async (finish: boolean) => {
     submission.saveRevision = data.saveRevision
     submission.score = data.totalScore == null ? undefined : Number(data.totalScore)
     submission.reviewStatus = data.status === 'GRADED' ? 'graded' : 'ungraded'
-    if(selectedSubmission.value===submission)await loadSuggestion(true)
+    if(selectedSubmission.value===submission)await loadSuggestion()
     showTeacherToast?.(finish ? '已完成批改，返回任务中心发布成绩' : '评分已暂存')
   } catch (e) { showTeacherToast?.(getErrorMessage(e,'评分保存失败，请重试')) }
   finally { savingExam.value = false }
@@ -733,7 +772,7 @@ const saveSubmissionScore = async () => {
       </el-form>
     </el-card>
 
-    <section class="submission-master-detail" :class="{'report-layout':task.type==='homework'}">
+    <section class="submission-master-detail" :class="{'report-layout':task.type==='homework'||task.type==='exam'}">
       <aside class="submission-student-panel">
         <div class="submission-list-head">
           <div>
@@ -760,7 +799,7 @@ const saveSubmissionScore = async () => {
           <div class="profile-status-group">
             <el-button-group v-if="filteredSubmissions.length>1"><el-button size="small" @click="move(-1)">上一份</el-button><el-button size="small" @click="move(1)">下一份</el-button></el-button-group>
             <span class="submission-status large" :class="getDirectoryStatus(selectedSubmission).className">{{ getDirectoryStatus(selectedSubmission).label }}</span>
-            <span v-if="task.gradingMode === 'manual' && canGrade && selectedSubmission.status !== 'missing'" class="review-status" :class="selectedSubmission.reviewStatus === 'graded' ? 'is-graded' : 'is-ungraded'">{{ selectedSubmission.reviewStatus === 'graded' ? '已批改' : '待批改' }}</span>
+            <span v-if="task.gradingMode === 'manual' && canGrade && getDirectoryStatus(selectedSubmission).value === 'submitted'" class="review-status" :class="selectedSubmission.reviewStatus === 'graded' ? 'is-graded' : 'is-ungraded'">{{ selectedSubmission.reviewStatus === 'graded' ? '已批改' : '待批改' }}</span>
           </div>
         </header>
 
@@ -797,22 +836,20 @@ const saveSubmissionScore = async () => {
         </template>
 
         <template v-else-if="task.type === 'exam'">
-          <article class="exam-paper-sheet">
+          <div class="exam-work" :class="{'has-subjective':subjective.length}">
+          <article ref="examPaper" class="exam-paper-sheet">
             <header class="exam-paper-head">
-              <div><h3>{{ task.related }}</h3><p>共 {{ selectedSubmission.examQuestions.length }} 题，满分 {{ getExamMaxScore(selectedSubmission) }} 分</p></div>
-              <div class="exam-review-summary"><span :class="selectedSubmission.reviewStatus === 'graded' ? 'is-graded' : 'is-ungraded'">{{ selectedSubmission.reviewStatus === 'graded' ? '已批改' : '待批改' }}</span><strong v-if="selectedSubmission.reviewStatus === 'graded'">{{ getExamTotalScore(selectedSubmission) }} 分</strong><strong v-else>待批改</strong><em v-if="selectedSubmission.aiReviewed">已有建议，评分以教师输入为准</em><em v-else>客观题 {{ getObjectiveScore(selectedSubmission) }} 分 · 主观题已评 {{ getSubjectiveScore(selectedSubmission) }} 分<span v-if="getPendingSubjectiveCount(selectedSubmission)">，{{ getPendingSubjectiveCount(selectedSubmission) }} 道主观题待评分</span></em></div>
+              <div><h3>{{task.related}}</h3>
+                <p>客观题 {{getObjectiveScore(selectedSubmission)}} 分 · 全卷满分 {{getExamMaxScore(selectedSubmission)}} 分</p>
+              </div>
+              <nav v-if="subjective.length && subjective.length!==selectedSubmission.examQuestions.length" aria-label="试题范围">
+                <button :aria-pressed="subjectiveOnly" @click="showQuestions(true)">主观题 {{subjective.length}}</button>
+                <button :aria-pressed="!subjectiveOnly" @click="showQuestions(false)">全部 {{selectedSubmission.examQuestions.length}}</button>
+              </nav>
+              <strong v-else-if="!subjective.length">总分 {{getExamTotalScore(selectedSubmission)}}</strong>
             </header>
-            <section v-if="canGrade && selectedSubmission.reviewStatus!=='graded' && selectedSubmission.examQuestions.some(q => !isObjectiveQuestion(q.type))" class="ai-grading-bar">
-              <div><el-icon><MagicStick /></el-icon><span><strong>主观题评分建议</strong><em>{{ selectedSubmission.aiReviewed ? '已生成主观题建议分，教师可继续修改后完成批改。' : '点击后由 AI 分析简答题等主观题并生成建议分。' }}</em></span></div>
-              <el-button type="primary" :icon="MagicStick" :loading="aiExamGradingLoading" :disabled="aiExamGradingLoading||examDesk?.rubric.enabled===false" @click="loadSuggestion(false)">{{ selectedSubmission.aiReviewed ? '重新生成' : '生成评分建议' }}</el-button>
-            </section>
-            <div v-if="examDesk&&selectedSubmission.attemptId" class="exam-tools">
-              <ReviewTools :desk="examDesk" :tid="task.id" :id="selectedSubmission.attemptId" :questions="selectedSubmission.examQuestions.filter(q=>!isObjectiveQuestion(q.type))" @refresh="loadSuggestion(true)"/>
-              <el-button v-if="selectedSubmission.aiReviewed&&canGrade&&!examDesk.confirmed" link @click="loadSuggestion(true,true)">拒绝建议</el-button>
-              <el-checkbox v-if="selectedSubmission.aiReviewed" v-model="shareExam" :disabled="!canGrade">公开与确认分一致的得分点分值</el-checkbox>
-            </div>
-            <p v-if="suggestionNotice" role="status">{{ suggestionNotice }}</p>
-            <section v-for="(question, index) in selectedSubmission.examQuestions" :key="question.id" class="exam-question">
+            <section v-for="(question, index) in selectedSubmission.examQuestions" :key="question.id"
+              v-show="!subjectiveOnly||!subjective.length||!isObjectiveQuestion(question.type)" class="exam-question">
               <div class="exam-question-head"><span>第 {{ index + 1 }} 题 · {{ questionTypeLabels[question.type] }}</span><strong>{{ question.maxScore }} 分</strong></div>
               <QuestionStem :stem="question.stem" />
               <div v-if="question.options.length" class="exam-options">
@@ -821,30 +858,58 @@ const saveSubmissionScore = async () => {
               <div class="exam-answer-review">
                 <p><span>学生答案</span><strong>{{ displayAnswer(question.type, question.studentAnswer) }}</strong></p>
                 <p><span>参考答案</span><strong>{{ displayAnswer(question.type, question.referenceAnswer) }}</strong></p>
-                <p><span>解析与评分要点</span><span>{{ question.analysis }}</span></p>
+                <p><span>{{isObjectiveQuestion(question.type)?'答案解析':'评分要点'}}</span><span>{{ question.analysis }}</span></p>
               </div>
               <div v-if="isObjectiveQuestion(question.type)" class="objective-review-row">
                 <div>系统自动判定</div>
                 <div class="objective-score-result"><strong :class="question.objectiveResult === 'correct' ? 'is-correct' : 'is-wrong'">{{ question.objectiveResult === 'correct' ? '回答正确' : '回答错误' }}</strong><b>{{ question.score ?? 0 }}</b><em>/ {{ question.maxScore }} 分</em></div>
               </div>
               <template v-else>
-                <div v-if="question.aiReason" class="ai-grading-reason"><div><el-icon><MagicStick /></el-icon><strong>建议分 {{ question.suggestedScore }}</strong><el-button v-if="canGrade" size="small" plain @click="adoptScore(question)">采用建议分</el-button></div><p>{{ question.aiReason }}</p></div>
+                <div v-if="question.aiReason" class="ai-grading-reason"><div><el-icon><MagicStick /></el-icon><strong>建议分 {{ question.suggestedScore }}</strong><el-button v-if="examEditable" :disabled="savingExam||aiExamGradingLoading" size="small" plain @click="adoptExam(true,false,question)">采用建议分</el-button></div><p>{{ question.aiReason }}</p></div>
                 <article v-if="question.advice" class="point-review">
                   <b>{{question.advice.basis}}</b>
                   <p v-for="a in question.advice.gradingPoints" :key="a.name"><b>{{a.name}}　{{a.score}} / {{a.maxScore}}</b>　{{a.reason}}　{{a.issue==='无'?'':a.issue}}<br><span v-if="a.evidence">作答依据　“{{a.evidence}}”</span></p>
                   <p v-for="s in [...question.advice.missingPoints,...question.advice.improvements,...question.advice.reviewFlags]" :key="s">{{s}}</p>
-                  <el-button v-if="canGrade" link type="primary" @click="question.comment=question.advice.comment">仅采用评语</el-button>
+                  <el-button v-if="examEditable" :disabled="savingExam||aiExamGradingLoading" link type="primary" @click="adoptExam(false,true,question)">仅采用评语</el-button>
                 </article>
-                <el-input v-model="question.comment" type="textarea" :rows="2" :maxlength="1000" :disabled="!canGrade || savingExam" placeholder="本题评语（可选）" />
-                <div class="question-score-editor"><span>教师评分</span><strong v-if="question.gradingSource === 'ai'" class="ai-score-badge">AI建议</strong><el-input class="plain-score-input" :model-value="question.score === undefined ? '' : String(question.score)" inputmode="decimal" maxlength="7" :disabled="!canGrade || savingExam" placeholder="待评分" @input="handleSubjectiveScore(question, String($event), selectedSubmission)" /><em>/ {{ question.maxScore }} 分</em></div>
+                <el-input v-model="question.comment" type="textarea" :rows="2" :maxlength="1000" :disabled="!examEditable || savingExam" :placeholder="examEditable?'给学生的评语（选填）':'暂无评语'" />
+                <div class="question-score-editor"><span>教师评分</span><strong v-if="question.gradingSource === 'ai'" class="ai-score-badge">AI建议</strong><el-input class="plain-score-input" :model-value="question.score === undefined ? '' : String(question.score)" inputmode="decimal" maxlength="7" :disabled="!examEditable || savingExam" placeholder="待评分" @input="handleSubjectiveScore(question, String($event), selectedSubmission)" /><em>/ {{ question.maxScore }} 分</em></div>
               </template>
             </section>
-            <footer v-if="canGrade && selectedSubmission.examQuestions.some(q => !isObjectiveQuestion(q.type))" class="exam-paper-footer">
-              <div><span>当前累计得分</span><strong>{{ getExamTotalScore(selectedSubmission) }} / {{ getExamMaxScore(selectedSubmission) }} 分</strong></div>
-              <el-button v-if="selectedSubmission.reviewStatus !== 'graded'" :disabled="savingExam" @click="saveExam(false)">暂存评分</el-button>
-              <el-button type="primary" :loading="savingExam" @click="saveExam(true)">{{ selectedSubmission.reviewStatus === 'graded' ? '保存修改' : '完成批改' }}</el-button>
-            </footer>
           </article>
+          <aside class="exam-review" v-if="subjective.length" aria-label="主观题评分">
+            <header class="exam-tools">
+              <b>{{subjective.every(q=>q.type==='short')?'简答题':'主观题'}}智能批改</b>
+              <ReviewTools v-if="examDesk && selectedSubmission.attemptId && !generatingExam" :desk="examDesk"
+                :tid="task.id" :id="selectedSubmission.attemptId" :questions="subjective" @refresh="loadSuggestion()"/>
+            </header>
+            <div class="exam-scores" aria-live="polite">
+              <div>AI 建议分<strong>{{examDesk?.suggestion.score??'—'}} <small>/ {{sumMarks(subjective,'maxScore')}}</small></strong></div>
+              <div>教师主观题评分<strong>{{getPendingSubjectiveCount(selectedSubmission)?'—':sumMarks(subjective)}} <small>/ {{sumMarks(subjective,'maxScore')}}</small></strong></div>
+            </div>
+            <div ref="examDialogue" class="exam-discussion">
+              <p v-if="suggestionNotice" role="alert">{{suggestionNotice}} <el-button link type="primary" :disabled="aiExamGradingLoading" @click="loadSuggestion()">重新读取</el-button></p>
+              <p v-else-if="!examDesk && aiExamGradingLoading" role="status">正在读取评分记录…</p>
+              <GradingDialogue v-if="examDesk" v-model="examNote" exam :desk="examDesk" :max="sumMarks(subjective,'maxScore')"
+                :reason="examReason" :editable="examEditable" :busy="aiExamGradingLoading||savingExam" :generating="generatingExam"
+                @generate="loadSuggestion('generate')" @adopt="adoptExam" @basis="showBasis"/>
+              <div v-if="examDesk?.suggestion.suggestionId && examEditable" class="exam-sharing">
+                <el-checkbox v-model="shareExam" :disabled="savingExam||aiExamGradingLoading">公开与确认分一致的得分点分值</el-checkbox>
+                <el-button v-if="!examLocked" :disabled="savingExam||aiExamGradingLoading" link @click="loadSuggestion('reject')">拒绝建议</el-button>
+              </div>
+            </div>
+            <footer class="exam-paper-footer">
+              <div>
+                <span v-if="getPendingSubjectiveCount(selectedSubmission)">待评 {{getPendingSubjectiveCount(selectedSubmission)}} 题</span>
+                <strong v-else>全卷 {{getExamTotalScore(selectedSubmission)}} / {{getExamMaxScore(selectedSubmission)}}</strong>
+              </div>
+              <template v-if="examEditable">
+                <el-button v-if="!examLocked" :disabled="savingExam||aiExamGradingLoading" @click="saveExam(false)">暂存</el-button>
+                <el-button type="primary" :disabled="aiExamGradingLoading" :loading="savingExam" @click="saveExam(true)">{{examLocked?'保存修改':'确认评分'}}</el-button>
+              </template>
+            </footer>
+          </aside>
+          </div>
         </template>
 
         <ReportReview v-else-if="selectedSubmission.submissionId" :key="task.id+'-'+selectedSubmission.submissionId+'-'+deskKey"
@@ -875,22 +940,25 @@ const saveSubmissionScore = async () => {
 </template>
 
 <style scoped>
-.point-review{padding:16px;border-left:3px solid #38877f;background:#f6faf9;line-height:1.7;color:#2c4657}
+.point-review{margin-bottom:12px;padding:12px;border-left:3px solid #38877f;background:#f6faf9;line-height:1.7;color:#2c4657}
 .point-review span{color:#176761}
-.exam-tools{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+
 .submission-content-panel{min-width:0;grid-template-columns:minmax(0,1fr)}
 .comment-field{display:grid;gap:10px;padding:16px 20px;line-height:1.6;background:#fff}
 .comment-field p{white-space:pre-wrap;margin:0}
 
 .exam-answer-review p > strong, .exam-answer-review p > span:last-child { white-space:pre-wrap; overflow-wrap:anywhere; }
 .submission-page {
-  min-height: calc(100vh - 56px);
-  padding: 24px 28px 28px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 22px;
   box-sizing: border-box;
   background: #f2f6fb;
   color: #14213d;
 }
 
+.submission-page > .filter-card, .submission-topbar { flex-shrink: 0; }
 .submission-topbar {
   display: flex;
   width: max-content;
@@ -972,14 +1040,15 @@ const saveSubmissionScore = async () => {
   display: grid;
   grid-template-columns: minmax(300px, 350px) minmax(0, 1fr);
   gap: 18px;
-  min-height: 590px;
-  height: calc(100vh - 255px);
+  flex: 1 0 310px;
+  grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
 }
 
 @media(min-width:1151px){
   .submission-master-detail.report-layout{grid-template-columns:clamp(238px,18vw,295px) minmax(0,1fr);gap:14px}
   .report-layout .submission-content-panel{padding:16px;gap:12px}
+  .report-layout .submission-content-panel:has(> .work,> .exam-work){grid-template-rows:auto minmax(0,1fr)}
   .report-layout .submission-profile-head{padding-bottom:10px}
   .report-layout .submission-profile-head h2{font-size:18px}
 }
@@ -1034,11 +1103,8 @@ const saveSubmissionScore = async () => {
 .submission-status.is-missing { background: #f1f5f9; color: #64748b; }
 .profile-status-group { display: flex; align-items: center; gap: 8px; }
 .review-status,
-.exam-review-summary > span { display: inline-flex; min-height: 30px; align-items: center; justify-content: center; padding: 0 10px; border-radius: 5px; font-size: 12px; font-weight: 700; }
 .review-status.is-ungraded,
-.exam-review-summary > span.is-ungraded { background: #fff5e7; color: #945409; }
 .review-status.is-graded,
-.exam-review-summary > span.is-graded { background: #e8f8f5; color: #076f65; }
 
 .submission-content-panel { display: grid; grid-auto-rows: max-content; gap: 18px; padding: 22px; overflow-y: auto; }
 .submission-name { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; }
@@ -1156,24 +1222,43 @@ const saveSubmissionScore = async () => {
 .tracking-heatmap { margin-top: 12px; padding: 14px; border-radius: 8px; background: #f8fbff; }
 .video-heatmap-chart { width: 100%; height: 240px; margin-top: 10px; }
 
-.exam-paper-sheet {
-  color: #14213d;
+.exam-work { display:grid; grid-template-columns:minmax(0,1fr); min-height:0; border-top:1px solid #dfe7ed; font-size:14px; color:#22394b; font-variant-numeric:tabular-nums; }
+.exam-work.has-subjective { grid-template-columns:minmax(0,1.2fr) minmax(335px,1fr); gap:16px; }
+.exam-review,.exam-paper-sheet,.exam-discussion { min-width:0; min-height:0; overflow:auto; scrollbar-width:thin; scrollbar-color:#97bab6 transparent; }
+.exam-review { display:flex; flex-direction:column; line-height:1.65; }
+.exam-review>* { flex-shrink:0; }
+.exam-tools,.exam-sharing { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:10px 0; }
+.exam-tools b { flex:1; }
+.exam-sharing { justify-content:space-between; }
+.exam-scores { display:grid; grid-template-columns:1fr 1fr; background:#edf6f3; border-radius:7px; padding:8px 14px; font-size:13px; color:#375953; }
+.exam-scores>div+div { padding-left:14px; border-left:1px solid #c6ded6; }
+.exam-scores strong { display:block; color:#105754; font-size:22px; line-height:1.45; }
+.exam-scores small { font-size:13px; color:#526677; }
+.exam-review .exam-discussion { min-height:138px; flex:1 1 auto; margin:12px 0; padding-right:8px; }
+.exam-discussion p[role=alert] { color:#88470d; margin:0 0 8px; }
+.exam-paper-sheet { padding:0 14px; background:#f4f7f9; }
+.exam-paper-head { gap:10px; flex-wrap:wrap; padding:12px 0; border-bottom:1px solid #dce5eb; }
+.exam-paper-head h3 { font-size:15px; }
+.exam-paper-head p { font-size:13px; margin-top:4px; }
+.exam-paper-head nav { display:flex; gap:10px; }
+.exam-paper-head button { cursor:pointer; background:none; border:0; padding:4px 0; font:inherit; color:#526677; border-bottom:2px solid transparent; }
+.exam-paper-head button[aria-pressed=true] { color:#076460; border-color:#14837d; font-weight:600; }
+.exam-question { padding:14px; margin:12px 0; background:white; border:1px solid #dce5eb; border-radius:6px; overflow-wrap:anywhere; }
+.exam-work .exam-answer-review { padding:10px; }
+.exam-work .exam-answer-review p { gap:8px; flex-wrap:wrap; }
+.exam-work .exam-answer-review p>span:first-child { width:68px; }
+.exam-work .exam-answer-review p>:last-child { min-width:min(146px,100%); }
+.exam-work .question-score-editor { flex-wrap:wrap; }
+.exam-work .plain-score-input { width:90px; }
+.exam-work .objective-review-row { display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px; padding:10px; }
+.exam-work .objective-score-result { min-width:0; }
+.exam-work .exam-options { grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr)); }
+.exam-work .ai-grading-reason > div { flex-wrap:wrap; }
+@media(max-width:1150px){
+  .exam-work.has-subjective { grid-template-columns:minmax(0,1fr); }
+  .exam-paper-sheet { max-height:380px; }
+  .exam-review,.exam-review .exam-discussion { overflow:visible; }
 }
-.exam-paper-head { padding: 4px 0 20px; border-bottom: 1px solid #e8edf5; }
-.exam-paper-head h3 { font-size: 21px; }
-.exam-paper-head > strong { color: #2f8f86; font-size: 24px; }
-.exam-review-summary { display: grid; min-width: 250px; justify-items: end; gap: 5px; text-align: right; }
-.exam-review-summary > strong { color: #14213d; font-size: 21px; }
-.exam-review-summary > em { color: #546a73; font-size: 13px; font-style: normal; line-height: 1.5; }
-.ai-grading-bar { display: flex; min-height: 76px; align-items: center; justify-content: space-between; gap: 18px; margin: 18px 0 4px; padding: 14px 16px; border: 1px solid #b9e5df; border-radius: 8px; background: #f0fbf9; }
-.ai-grading-bar > div { display: flex; min-width: 0; align-items: center; gap: 12px; }
-.ai-grading-bar > div > :deep(.el-icon) { flex-shrink: 0; color: var(--el-color-primary); font-size: 28px; }
-.ai-grading-bar > div > span { display: grid; gap: 5px; }
-.ai-grading-bar > div strong { color: #14213d; font-size: 15px; }
-.ai-grading-bar > div em { color: #546a73; font-size: 13px; font-style: normal; line-height: 1.5; }
-.ai-grading-bar :deep(.el-button) { min-width: 124px; height: 40px; flex-shrink: 0; font-weight: 700; }
-.homework-ai-bar { margin: 0; }
-.exam-question { padding: 26px 0; border-bottom: 1px solid #edf1f7; }
 .exam-question-head span { color: #52637a; font-size: 13px; font-weight: 700; }
 .exam-question-head strong { color: #14213d; font-size: 14px; }
 .exam-question > h4 { margin: 16px 0; color: #14213d; font-size: 17px; line-height: 1.7; }
@@ -1222,10 +1307,10 @@ const saveSubmissionScore = async () => {
 .question-score-editor.auto-score > strong.is-correct { background: #e8f8f5; color: #076f65; }
 .question-score-editor.auto-score > strong.is-wrong { background: #fff0ef; color: #d8564f; }
 .question-score-editor.auto-score > b { min-width: 32px; color: #14213d; font-size: 18px; text-align: right; }
-.exam-paper-footer { position: sticky; bottom: -22px; margin: 0 -22px -22px; padding: 16px 22px; border-top: 1px solid #e4ebf4; background: #ffffff; box-shadow: 0 -8px 22px rgba(36, 58, 95, 0.06); }
-.exam-paper-footer > div { display: grid; gap: 4px; }
-.exam-paper-footer span { color: #546a73; font-size: 13px; }
-.exam-paper-footer strong { color: #14213d; font-size: 18px; }
+.exam-paper-footer { border-top:1px solid #dfe7ed; padding-top:10px; gap:8px; flex-wrap:wrap; }
+.exam-paper-footer > div { flex:1; }
+.exam-paper-footer :deep(.el-button) { margin:0; }
+.exam-paper-footer strong { font-size:15px; }
 
 .homework-submission-panel { display: grid; gap: 18px; }
 .homework-prompt { padding-bottom: 18px; border-bottom: 1px solid #edf1f7; }
@@ -1267,7 +1352,7 @@ const saveSubmissionScore = async () => {
 }
 
 @media (max-width: 760px) {
-  .submission-page { padding: 18px; }
+  .submission-page { padding: 18px; display: block; height: auto; }
   .submission-topbar { width: 100%; box-sizing: border-box; }
   .submission-topbar > div { display: grid; gap: 3px; }
   .submission-topbar em { overflow: hidden; text-overflow: ellipsis; }
@@ -1277,22 +1362,18 @@ const saveSubmissionScore = async () => {
   .tracking-metrics,
   .tracking-detail-grid,
   .exam-options { grid-template-columns: 1fr; }
-  .submission-master-detail { height: auto; min-height: 0; overflow: visible; }
+  .submission-master-detail { grid-template-rows: auto; overflow: visible; }
   .submission-student-list { max-height: 280px; }
   .submission-content-panel { overflow: visible; }
   .filter-actions,
   .record-panel-head,
   .tracking-panel-head,
   .exam-paper-head,
-  .ai-grading-bar,
   .exam-paper-footer,
   .submission-score-section,
   .submission-score-control,
   .submission-progress-detail { align-items: stretch; flex-direction: column; }
   .filter-actions :deep(.el-button) { width: 100%; }
-  .ai-grading-bar > div { align-items: flex-start; }
-  .ai-grading-bar :deep(.el-button) { width: 100%; }
-  .exam-review-summary { min-width: 0; justify-items: start; text-align: left; }
   .objective-review-row { grid-template-columns: 1fr; }
   .objective-score-result { min-width: 0; justify-content: flex-start; }
 }

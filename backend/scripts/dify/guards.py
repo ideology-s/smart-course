@@ -219,6 +219,37 @@ _RECOMMENDATION = '''def validate(context, root):
 
 '''
 
+_HOMEWORK = '''def validate(context, root):
+    data = decode(context)
+    text(root["overallComment"], 1500)
+    require(not {"teacherNote", "reviewHistory"}.intersection(root))
+    if "teacherNote" in data:
+        text(root["teacherReply"], 800)
+
+    # Only the submitted text can substantiate a score, never a review note or earlier AI reply.
+    def verify(quote):
+        snippet = text(quote, 180)
+        require(len(snippet) >= 2 and any(snippet in block["text"] for block in data["submitText"]))
+
+    remaining = set("RLKI")
+    for row in array(root["dimensions"], 4):
+        remaining.remove(row["dimensionCode"])
+        integer(row["score"], 0, 100)
+        text(row["reason"], 700)
+        verify(row["evidence"])
+    require(not remaining)
+    ids = {point["knowledgeNodeId"] for point in data["knowledgePoints"]}
+    for point in array(root["knowledgePoints"], 24):
+        ids.remove(integer(point["knowledgeNodeId"]))
+        status = point["coverageStatus"]
+        require(status in ("CORRECT", "ERROR", "PARTIAL", "MISSING", "UNCERTAIN"))
+        if point["evidence"] != "" or status not in ("MISSING", "UNCERTAIN"):
+            verify(point["evidence"])
+    require(not ids)
+
+
+'''
+
 _ENTRY = '''def main(context: str, raw: str) -> dict:
     try:
         require(isinstance(context, str) and context.strip())
@@ -241,6 +272,7 @@ _CHECKS = {
     "catalog": _STRINGS + _DRAFT + _CATALOG,
     "paper": _PAPER,
     "recommendation": _STRINGS + _RECOMMENDATION,
+    "homework": _HOMEWORK,
 }
 
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useListTable } from '../../composables/useListTable'
 import {computed,ref,watch} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
 import {ElMessage} from 'element-plus'
@@ -67,6 +68,7 @@ async function save(){
  try{await download(tab.value,{...params.value,keyword:q.value||undefined})}
  catch{ElMessage.error('导出失败，请重试')}finally{exporting.value=false}
 }
+useListTable(page, list)
 </script>
 <template>
 <main class="study-page">
@@ -97,10 +99,9 @@ async function save(){
           <div><small>平均覆盖率</small><strong>{{pct(data.meanCoverage)}}</strong></div>
           <div><small>人均有效播放</small><strong>{{clock(data.meanSeconds||0)}}</strong></div>
         </div>
-        <p v-if="data.legacyRows" class="vs-note">{{data.legacyRows}} 条旧记录不计入覆盖率和热力图。</p>
         <section v-if="tab==='chapters'" class="vs-panel">
           <h2>章节学习与考核</h2>
-          <el-table :data="data.chapters" empty-text="暂无可统计章节">
+          <el-table max-height="54vh" scrollbar-always-on :data="data.chapters" empty-text="暂无可统计章节">
             <el-table-column label="章节" prop="title" min-width="210"/>
             <el-table-column label="视频数" prop="videos" width="80"/>
             <el-table-column label="已布置" prop="assigned" width="80"/>
@@ -137,7 +138,7 @@ async function save(){
               <el-select v-if="!taskId" v-model="task" clearable placeholder="全部视频任务"><el-option v-for="t in tasks" :key="t.id" :label="t.title" :value="t.id"/></el-select>
               <el-select v-model="order" clearable placeholder="完成率排序"><el-option label="完成率从低到高" value="asc"/><el-option label="完成率从高到低" value="desc"/></el-select>
             </div>
-            <el-table :data="list.slice((page-1)*10,page*10)" empty-text="没有匹配的视频">
+            <el-table ref="listTable" max-height="58vh" scrollbar-always-on :data="list.slice((page-1)*10,page*10)" empty-text="没有匹配的视频">
               <el-table-column label="视频与章节" min-width="200" fixed><template #default="{row}"><b>{{row.asset.title}}</b><small class="vs-sub">{{row.asset.chapter}} · {{clock(row.asset.duration)}}</small></template></el-table-column>
               <el-table-column label="知识点" min-width="135" show-overflow-tooltip><template #default="{row}">{{row.asset.nodes.map((n:{name:string})=>n.name).join('、')||'—'}}</template></el-table-column>
               <el-table-column label="应学" prop="stats.expected" width="60"/>
@@ -147,7 +148,7 @@ async function save(){
               <el-table-column label="完成率" width="92"><template #default="{row}"><b>{{pct(row.stats.completion)}}</b></template></el-table-column>
               <el-table-column label="平均覆盖" width="92"><template #default="{row}">{{pct(row.stats.average)}}</template></el-table-column>
               <el-table-column label="人均播放" width="94"><template #default="{row}">{{clock(row.stats.meanSeconds||0)}}</template></el-table-column>
-              <el-table-column label="操作" width="100" fixed="right"><template #default="{row}"><el-button link type="primary" @click="open(row.asset.key)">查看分析</el-button></template></el-table-column>
+              <el-table-column label="操作" width="112" fixed="right"><template #default="{row}"><el-button link type="primary" @click="open(row.asset.key)">查看热力图</el-button></template></el-table-column>
             </el-table>
             <el-pagination v-model:current-page="page" :total="list.length" :page-size="10" layout="total,prev,pager,next"/>
           </section>
@@ -158,7 +159,7 @@ async function save(){
   <el-dialog v-model="follow" title="未完成明细" width="min(930px,94vw)" append-to-body destroy-on-close>
     <p>仅统计已布置且时长有效的视频，重复资源只计一次。覆盖率和剩余内容只看未达标视频。</p>
     <el-input v-model="studentText" clearable placeholder="姓名或学号" style="width:220px;margin:8px 0"/>
-    <el-table :data="waiting.slice((studentPage-1)*8,studentPage*8)" empty-text="暂无符合条件的记录">
+    <el-table max-height="54vh" scrollbar-always-on :data="waiting.slice((studentPage-1)*8,studentPage*8)" empty-text="暂无符合条件的记录">
       <el-table-column prop="person.number" label="学号" width="108"/>
       <el-table-column prop="person.name" label="姓名" min-width="92"/>
       <el-table-column prop="count" label="未完成数" width="84"/>

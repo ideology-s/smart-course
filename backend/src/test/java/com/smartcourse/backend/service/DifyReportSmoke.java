@@ -37,11 +37,15 @@ public final class DifyReportSmoke {
     }
 
     static GradingEngine engine(String key, DifyGatewayService gateway) {
+        return engine(key, gateway, 1);
+    }
+
+    private static GradingEngine engine(String key, DifyGatewayService gateway, int limit) {
         var env = new StandardEnvironment();
         env.getPropertySources().remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
         env.getPropertySources().remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
         env.getPropertySources().addFirst(new MapPropertySource("local-only", Map.of(
-                "ai.provider", "DIFY", "ai.daily-limit", "1",
+                "ai.provider", "DIFY", "ai.daily-limit", Integer.toString(limit),
                 "dify.base-url", BASE, "dify.homework-grading-workflow-key", key)));
         var syntheticUser = new ClassAccess(null, null, null) {
             @Override public Long userId() { return 1L; }
@@ -59,6 +63,7 @@ public final class DifyReportSmoke {
                         && !d.reason().isBlank() && !d.evidence().isBlank() && !d.location().isBlank())
                 || !(value.get("knowledgePoints") instanceof List<?> points) || points.size() != input.nodes().size()
                 || !(value.get("overallComment") instanceof String comment) || comment.isBlank()
+                || (input.interactive() && (!(value.get("teacherReply") instanceof String reply) || reply.isBlank()))
                 || !(value.get("score") instanceof BigDecimal score)
                 || score.signum() < 0 || score.compareTo(input.max()) > 0) {
             throw new IllegalStateException("Invalid grading result");
@@ -66,14 +71,40 @@ public final class DifyReportSmoke {
         return score;
     }
 
+    static GradingEngine.Input firstRound() {
+        return GradingEngine.interactive(sample(), "请重点看空列表和零值的处理是否有依据。", List.of());
+    }
+
+    static GradingEngine.Input followUp(GradingEngine.Input first, GradingEngine.Result result) {
+        var value = result.value();
+        var note = AiOutput.object(first.context()).path("teacherNote").asText();
+        var dimensions = ((List<?>) value.get("dimensions")).stream().map(GradingRules.Dimension.class::cast)
+                .map(d -> Map.of("dimensionCode", d.dimensionCode(), "score", d.score(), "reason", d.reason())).toList();
+        return GradingEngine.interactive(sample(), "结合上一轮的边界分析，复核对重复正数的说明是否充分，解释维持或调整评分的原因。",
+                List.of(Map.of("teacherNote", note, "teacherReply", value.get("teacherReply"),
+                               "score", value.get("score"), "overallComment", value.get("overallComment"),
+                               "dimensions", dimensions)));
+    }
+
+    private static GradingEngine.Result run(GradingEngine engine, GradingEngine.Input input, int round) {
+        var result = engine.run(input);
+        BigDecimal score = verify(input, result);
+        System.out.println("VALIDATED DIFY REPORT dimensions=4 evidence=ok comment=ok coverage=ok score="
+                + score.toPlainString() + "/" + input.max().toPlainString()
+                + (input.interactive() ? " round=" + round + " teacherReply=ok" : ""));
+        return result;
+    }
+
     public static void main(String[] args) {
-        if (args.length == 1 && "--offline".equals(args[0])) {
-            System.out.writeBytes((ReviewLedger.encode(inputs(sample())) + "\n").getBytes(StandardCharsets.UTF_8));
+        if (args.length == 1 && List.of("--offline", "--offline-dialogue").contains(args[0])) {
+            var input = "--offline-dialogue".equals(args[0]) ? firstRound() : sample();
+            System.out.writeBytes((ReviewLedger.encode(inputs(input)) + "\n").getBytes(StandardCharsets.UTF_8));
             System.out.flush();
             return;
         }
-        if (args.length != 1 || !"--once".equals(args[0])) {
-            System.out.println("Disabled. Use --offline or --once.");
+        boolean dialogue = args.length == 1 && "--dialogue".equals(args[0]);
+        if (!dialogue && (args.length != 1 || !"--once".equals(args[0]))) {
+            System.out.println("Disabled. Use --offline, --offline-dialogue, --once or --dialogue.");
             return;
         }
         String key = System.getenv(CREDENTIAL);
@@ -88,11 +119,10 @@ public final class DifyReportSmoke {
             var client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
                     .proxy(ProxySelector.of(null)).followRedirects(HttpClient.Redirect.NEVER)
                     .connectTimeout(Duration.ofSeconds(10)).build();
-            var input = sample();
-            var result = engine(key.strip(), new DifyGatewayService(client)).run(input);
-            BigDecimal score = verify(input, result);
-            System.out.println("VALIDATED DIFY REPORT dimensions=4 evidence=ok comment=ok coverage=ok score="
-                    + score.toPlainString() + "/" + input.max().toPlainString());
+            var engine = engine(key.strip(), new DifyGatewayService(client), dialogue ? 2 : 1);
+            var input = dialogue ? firstRound() : sample();
+            var result = run(engine, input, 1);
+            if (dialogue) run(engine, followUp(input, result), 2);
         } catch (BusinessException e) {
             System.err.println("NOT_VALIDATED code=" + e.getCode() + " no retry");
             System.exit(2);

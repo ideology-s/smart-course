@@ -112,7 +112,7 @@ async function download(scope: string) {
 </script>
 
 <template>
-  <div class="sc-page">
+  <div class="sc-page list-page">
     <header class="sc-head">
       <div class="sc-tools">
         <h1>题库组卷</h1>
@@ -131,7 +131,7 @@ async function download(scope: string) {
       <el-button link @click="reload">重试</el-button>
     </el-alert>
     <PaperLibrary v-if="paperTab" ref="library" />
-    <section v-else v-loading="loading || working" class="sc-panel">
+    <section v-else v-loading="loading || working" class="sc-panel list-stack">
       <div class="sc-head">
         <div class="sc-tools">
           <el-button type="primary" :icon="Plus" @click="editor = {}">新增题目</el-button>

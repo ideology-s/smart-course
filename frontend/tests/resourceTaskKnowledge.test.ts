@@ -48,6 +48,8 @@ beforeEach(() => {
     if (url === '/api/tasks') return { data: { records: [
       { id: 1, classId: 20, taskTitle: '试卷关联的任务', taskType: 'EXAM', paperId: 6, knowledgeNodeIdsJson: '[52]' },
       { id: 2, classId: 20, taskTitle: '无关联的任务', taskType: 'HOMEWORK', knowledgeNodeIdsJson: '[]' },
+      { id: 3, classId: 20, taskTitle: '视频课', taskType: 'VIDEO', knowledgeNodeIdsJson: '[]' },
+      { id: 4, classId: 20, taskTitle: '循环作业', taskType: 'HOMEWORK', knowledgeNodeIdsJson: '[]' },
     ] } }
     if (url.startsWith('/api/tasks/')) return { data: [] }
     throw new Error('Unexpected GET ' + url)
@@ -57,6 +59,12 @@ it('filters resource and standalone video records sharing a numeric ID and updat
   const page = mount(TeacherResourcesView, { global })
   await flushPromises()
   expect(page.text()).toContain('列表课件')
+  const headings = page.findAll('th').map(cell => cell.text())
+  expect(headings).toContain('教学班')
+  expect(headings).toContain('学期')
+  const cells = page.find('tbody tr').findAll('td').map(cell => cell.text())
+  expect(cells[headings.indexOf('教学班')]).toBe('试验班')
+  expect(cells[headings.indexOf('学期')]).toBe('春季')
   expect(page.text()).toContain('独立视频')
   expect(page.text()).not.toContain('推导式.pdf')
   const button = (title: string) => page.findAllComponents(ElButton).find(item => item.text() === title)!
@@ -117,4 +125,26 @@ it('combines resource tags, then keeps an explicit manual clear', async () => {
   resources.vm.$emit('update:modelValue', ['2'])
   await flushPromises()
   expect(picker.props('modelValue')).toEqual([])
+})
+
+it('shows one task type at a time, groups all tasks before paging and counts search matches', async () => {
+  route.query = {}
+  const page = mount(TeacherTasksView, { global })
+  await flushPromises()
+  const titles = () => page.findAll('.task-title-cell strong').map(item => item.text())
+  const tab = (type: string) => page.get('[data-task-type="' + type + '"]')
+  expect(titles()).toEqual(['无关联的任务', '循环作业'])
+  expect(tab('homework').get('span').text()).toBe('2')
+  await tab('exam').trigger('click')
+  expect(titles()).toEqual(['试卷关联的任务'])
+  await tab('all').trigger('click')
+  expect(titles()).toEqual(['无关联的任务', '循环作业', '试卷关联的任务', '视频课'])
+  await page.get('.filter-form input[placeholder^="搜索任务"]').setValue('循环作业')
+  expect(titles()).toEqual(['循环作业'])
+  expect(tab('homework').get('span').text()).toBe('1')
+  expect(tab('exam').get('span').text()).toBe('0')
+  await tab('video').trigger('click')
+  expect(titles()).toEqual([])
+  await page.findAllComponents(ElButton).find(item => item.text() === '重置')!.trigger('click')
+  expect(titles()).toEqual(['视频课'])
 })

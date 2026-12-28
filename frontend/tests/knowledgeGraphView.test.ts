@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElSelect } from 'element-plus'
 import { nextTick } from 'vue'
 import TeacherKnowledgeGraphView from '../src/views/teacher/TeacherKnowledgeGraphView.vue'
 import NodeEditor from '../src/components/teacher/knowledge/NodeEditor.vue'
@@ -36,7 +36,7 @@ const router = createRouter({
     { path: '/teacher/exams', name: 'teacher-exams', component: { template: '<div />' } },
   ],
 })
-async function render(editable = true) {
+async function render(editable = true, stubMastery = false) {
   teaching.course = {
     id: 42, courseName: 'Python 编程', courseCode: 'PY', canEdit: editable, revision: 1,
     catalogNodes: [7, 8].map((id, i) => ({
@@ -44,7 +44,7 @@ async function render(editable = true) {
     })),
   }
   await router.push('/teacher/knowledge-graph')
-  wrapper = mount(TeacherKnowledgeGraphView, { global: { plugins: [router, ElementPlus] }, attachTo: document.body })
+  wrapper = mount(TeacherKnowledgeGraphView, { global: { plugins: [router, ElementPlus], stubs: { MasteryPanel: stubMastery } }, attachTo: document.body })
   await flushPromises()
 }
 
@@ -73,6 +73,29 @@ describe('teacher graph interactions', () => {
     expect(initializeKnowledge).toHaveBeenCalledTimes(1)
     expect(getKnowledgeGraph).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).not.toContain('初始化知识体系')
+  })
+
+  it('opens a foldable mind map by default and can still show all chapter relations', async () => {
+    vi.mocked(getKnowledgeGraph).mockResolvedValueOnce({ code: 200, data: {
+      ...graph,
+      nodes: [...graph.nodes, { ...graph.nodes[0]!, id: 86, nodeName: '循环变量', parentId: 81 }],
+      edges: [...graph.edges, { id: 2, sourceNodeId: 81, targetNodeId: 86, relationType: 'PREREQUISITE' }],
+    } })
+    await render()
+    await wrapper.get('[data-graph-chapter="7"]').trigger('click')
+    expect(wrapper.get('.chapter-root').text()).toBe('控制结构')
+    expect(wrapper.findAll('.map-node')).toHaveLength(2)
+    expect(wrapper.find('.PREREQUISITE').exists()).toBe(false)
+    await wrapper.get('.fold-branch').trigger('click')
+    expect(wrapper.get('.fold-branch').attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('[data-node-id="86"]').exists()).toBe(false)
+    expect(getKnowledgeAssociations).not.toHaveBeenCalled()
+    await wrapper.get('.fold-branch').trigger('click')
+    expect(wrapper.find('[data-node-id="86"]').exists()).toBe(true)
+    await wrapper.get('.map-switch button:last-child').trigger('click')
+    expect(wrapper.findAll('.PREREQUISITE')).toHaveLength(1)
+    await wrapper.get('.map-switch button:first-child').trigger('click')
+    expect(wrapper.findAll('.map-node')).toHaveLength(2)
   })
 
   it('drills into one chapter, follows a cross-chapter edge, and applies the relationship filter', async () => {
@@ -194,4 +217,29 @@ describe('teacher graph interactions', () => {
     expect(wrapper.get('.node-table').text()).toContain('for循环')
     expect(wrapper.get('.node-table').text()).not.toContain('列表推导式')
   })
+})
+
+it('filters report classes by semester without changing the global teaching scope', async () => {
+  const saved = {classes:teaching.classes, semester:teaching.semester, classId:teaching.classId}
+  const common = {teacherId:1, courseInfoJson:'{}',startDate:'', endDate:'',status:'OPEN',inviteCode:'',createdAt:''}
+  try {
+    teaching.classes = [
+      {...common,id:10,semester:'2026-1',className:'Python 01 班'},
+      {...common,id:11,semester:'2026-2',className:'Python 01 班'},
+    ]
+    teaching.semester='2026-1'
+    teaching.classId=10
+    await render(true, true)
+    await wrapper.findAll('.view-switch button').find(b=>b.text()==='掌握情况')!.trigger('click')
+    const [term, group] = wrapper.get('.report-scope').findAllComponents(ElSelect)
+    expect(group!.props('modelValue')).toBe(10)
+    expect(group!.text()).not.toContain('2026-1')
+    term!.vm.$emit('update:modelValue','2026-2')
+    await flushPromises()
+    expect(group!.props('modelValue')).toBeUndefined()
+    expect(teaching.classId).toBe(10)
+    expect(teaching.semester).toBe('2026-1')
+  } finally {
+    Object.assign(teaching,saved)
+  }
 })

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useListTable } from '../../composables/useListTable'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -96,10 +97,11 @@ function exportPapers() {
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href), 30000)
 }
+useListTable(slice)
 </script>
 
 <template>
-  <section v-loading="loading" class="sc-panel">
+  <section v-loading="loading" class="sc-panel list-stack">
     <div class="paper-filter">
       <label>试卷名称<el-input v-model="kw" clearable placeholder="搜索试卷名称" /></label>
       <label>知识点<KnowledgeTagInput v-model="nodes" compact /></label>
@@ -119,7 +121,7 @@ function exportPapers() {
       </div>
     </header>
     <el-alert v-if="error" type="error" :closable="false" title="试卷列表加载失败"><el-button link @click="load">重试</el-button></el-alert>
-    <el-table :data="slice" row-key="id" empty-text="暂无符合条件的试卷" @selection-change="selected = $event">
+    <el-table ref="listTable" class="list-table" height="100%" scrollbar-always-on :data="slice" row-key="id" empty-text="暂无符合条件的试卷" @selection-change="selected = $event">
       <el-table-column type="selection" width="38" />
       <el-table-column label="试卷名称" min-width="185">
         <template #default="{row}">

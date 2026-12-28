@@ -349,6 +349,9 @@ const toggleSidebar = () => {
   background: #f5f7f8;
 }
 .workspace-body > :deep(.sc-page) {padding: 24px 28px 28px;}
+@media (max-height: 780px), (max-width: 1180px) {
+  .workspace-body > :deep(.sc-page.list-page) { padding: 12px 16px; }
+}
 
 
 .teacher-topbar {

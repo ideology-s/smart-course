@@ -5,6 +5,8 @@ export interface KpiCard {
   value: string
   unit: string
   icon?: string
+  submitted?: number
+  expected?: number
 }
 
 export interface RecentTask {

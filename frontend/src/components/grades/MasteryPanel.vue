@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useListTable } from '../../composables/useListTable'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Download } from '@element-plus/icons-vue'
@@ -11,10 +12,16 @@ import { levels, percentage } from './mastery'
 
 type Tab='overview'|'heatmap'|'graph'|'weak'|'chapters'
 const props=withDefaults(defineProps<{
-  classId:number; personal?:boolean; studentId?:number; taskId?:number; initial?:Tab; graphOnly?:boolean; embedded?:boolean
+  classId:number; personal?:boolean; studentId?:number; taskId?:number; initial?:Tab; graphOnly?:boolean; embedded?:boolean; fitList?:boolean
 }>(),{initial:'overview'})
 const board=shallowRef<MasteryDashboard>()
 const selected=ref<number>()
+const audience=ref<'class'|'student'>('class')
+const awaitingStudent=computed(()=>audience.value==='student' && !selected.value)
+function showClass() {
+  audience.value='class'
+  selected.value=undefined
+}
 const roster=shallowRef<MasteryStudent[]>([])
 const tab=ref<Tab>(props.initial)
 const tabs:Record<Tab,string>={overview:'知识点',heatmap:'热力图',chapters:'章节',graph:'知识图谱',weak:'薄弱知识点'}
@@ -86,7 +93,7 @@ async function reload() {
 defineExpose({reload})
 function clear() {
   chapter.value=undefined
-  selected.value=undefined
+  showClass()
   assessment.value=undefined
   name.value=''
   status.value='low'
@@ -102,7 +109,7 @@ watch(()=>[props.classId,props.studentId,props.personal,props.taskId],()=>{
 watch(()=>props.initial,v=>{tab.value=v})
 watch(scope,reload,{immediate:true})
 watch([tab,chapter,assessment,selected,name,status],()=>{page.value=1;drill.value=undefined})
-watch(tab,v=>{ if(v!=='graph') selected.value=undefined })
+watch(tab,v=>{ if(v!=='graph') showClass() })
 watch([chapter,searched,board],()=>{matrixPage.value=1})
 watch([chapter,board],()=>{matrixOffset.value=0})
 watch(keyword,(value,_,cleanup)=>{
@@ -148,10 +155,11 @@ function inside(id:number) {
   status.value='low'
   tab.value='overview'
 }
+useListTable(page, sorted)
 </script>
 
 <template>
-  <section class="mastery" :class="{solo:graphOnly||embedded}">
+  <section class="mastery" :class="{solo:graphOnly||embedded, 'list-stack':fitList && (tab==='overview' || tab==='weak')}">
     <div v-if="!props.classId" class="note">请选择教学班。</div>
     <template v-else>
       <div class="actions">
@@ -161,10 +169,16 @@ function inside(id:number) {
               :aria-pressed="tab===key" @click="tab=key">{{ label }}</button>
           </template>
         </nav>
-        <el-select v-if="tab==='graph'&&!personal&&!studentId" v-model="selected" placeholder="全班掌握情况" filterable clearable
-          class="student-choice" aria-label="学生掌握情况">
-          <el-option v-for="s in roster" :key="s.id" :value="s.id" :label="s.name+' · '+s.number" />
-        </el-select>
+        <div v-if="tab==='graph'&&!personal&&!studentId" class="audience">
+          <el-radio-group v-model="audience" aria-label="查看范围" @change="$event === 'class' && showClass()">
+            <el-radio-button value="class">全班</el-radio-button>
+            <el-radio-button value="student">个人</el-radio-button>
+          </el-radio-group>
+          <el-select v-if="audience==='student'" v-model="selected" filterable
+            class="student-choice" placeholder="搜索姓名或学号" aria-label="选择学生" no-match-text="未找到匹配的学生" no-data-text="班内暂无学生">
+            <el-option v-for="s in roster" :key="s.id" :value="s.id" :label="s.name+' · '+s.number" />
+          </el-select>
+        </div>
         <el-select v-if="!taskId" v-model="assessment" clearable filterable aria-label="考核范围" placeholder="全部已发布考试" class="task-choice">
           <el-option v-for="t in board?.tasks" :key="t.id" :label="t.title" :value="t.id" />
         </el-select>
@@ -172,8 +186,8 @@ function inside(id:number) {
           <el-option v-for="c in board?.chapters" :key="c.id" :label="c.name" :value="c.id" />
         </el-select>
         <el-button v-if="!graphOnly" link @click="clear">重置</el-button>
-        <el-dropdown v-if="!personal" :disabled="exporting||!board" @command="download">
-          <el-button :icon="Download" :disabled="!board" :loading="exporting">导出</el-button>
+        <el-dropdown v-if="!personal" :disabled="exporting||!board||awaitingStudent" @command="download">
+          <el-button :icon="Download" :disabled="!board||awaitingStudent" :loading="exporting">导出</el-button>
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item command="nodes">知识点掌握度</el-dropdown-item>
@@ -184,6 +198,7 @@ function inside(id:number) {
       </div>
       <el-skeleton v-if="loading" :rows="5" animated />
       <div v-else-if="error" class="note" role="alert">{{ error }} <el-button @click="reload">重试</el-button></div>
+      <el-empty v-else-if="awaitingStudent" :description="roster.length ? '选择学生，查看个人掌握情况' : '班内暂无学生'" />
       <template v-else-if="board">
         <div v-if="tab==='graph'||tab==='heatmap'" class="legend">
           <span v-for="l in levels" :key="l.title"><i :style="{background:l.color}"/>{{ l.title }} {{ l.range }}</span>
@@ -234,7 +249,9 @@ function inside(id:number) {
             </el-select>
           </div>
 
-          <el-table :data="sorted.slice((page-1)*10,page*10)" row-key="id"
+          <el-table ref="listTable" :class="{ 'list-table':fitList }" scrollbar-always-on
+            :height="fitList ? '100%' : undefined" :max-height="fitList ? undefined : '58vh'"
+            :data="sorted.slice((page-1)*10,page*10)" row-key="id"
             :empty-text="tab==='weak'?'暂无满足样本要求的薄弱知识点':'暂无符合条件的知识点'">
             <el-table-column label="知识点 / 章节" min-width="195">
               <template #default="{row}">
@@ -299,7 +316,11 @@ nav button,.topic-name,.chapter-list button { border:0; background:none; font:in
 nav button { padding:6px 10px; border-radius:5px; }
 nav button[aria-pressed=true],nav button:hover { background:#e4f3ef; color:#096e62; font-weight:600; }
 .actions .el-select { width:176px; }
-.actions .student-choice { width:209px; }
+.audience { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.solo .audience { margin-right:auto; }
+.actions .student-choice { width:222px; }
+.actions :deep(.el-select__input:focus-visible) { outline:none; }
+.actions :deep(.el-select__wrapper:focus-within) { box-shadow:0 0 0 2px var(--el-color-primary) inset; }
 .filter { margin:16px 0 12px; }
 .filter strong { font-size:15px; }
 .filter>span,.legend,.footer,.rule,.sub { font-size:13px; color:#607681; font-weight:400; }

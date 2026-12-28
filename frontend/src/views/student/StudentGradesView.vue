@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useListTable } from '../../composables/useListTable'
 import { TrendCharts, StarFilled, DocumentChecked, DataAnalysis, MagicStick } from '@element-plus/icons-vue'
 import PublishedReview from '../../components/student/PublishedReview.vue'
 import { computed, ref, watch } from 'vue'
@@ -121,6 +122,7 @@ function normalizeLearningRecommendation(value: Partial<LearningRecommendation> 
 }
 
 
+useListTable(filtered)
 </script>
 
 <template>
@@ -204,7 +206,7 @@ function normalizeLearningRecommendation(value: Partial<LearningRecommendation> 
         </article>
         <article>
           <header><h2>任务成绩</h2><el-input v-model="keyword" clearable style="width:220px" placeholder="搜索任务名称"/></header>
-          <el-table :data="filtered" row-key="taskId" empty-text="暂无匹配的考核任务">
+          <el-table ref="listTable" max-height="58vh" scrollbar-always-on :data="filtered" row-key="taskId" empty-text="暂无匹配的考核任务">
             <el-table-column prop="taskTitle" label="考核任务" min-width="185" show-overflow-tooltip />
             <el-table-column prop="component" label="组成" width="96" />
             <el-table-column label="提交时间" width="165"><template #default="{row}">{{ stamp(row.submittedAt) }}</template></el-table-column>

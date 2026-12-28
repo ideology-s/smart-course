@@ -1,6 +1,6 @@
 import { afterEach, it, expect, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElSelect } from 'element-plus'
 import { getMastery, getMasteryDetail, getMasteryMatrix, type MasteryMetric, type MasteryRow } from '../src/api/mastery'
 import MasteryPanel from '../src/components/grades/MasteryPanel.vue'
 import { levels, matrixCells, matrixHint, percentage } from '../src/components/grades/mastery'
@@ -58,4 +58,26 @@ it('displays real personal mastery, ignores late class responses and excludes sm
   await view.findAll('button').find(b=>b.text()==='薄弱知识点')!.trigger('click')
   await flushPromises()
   expect(view.text()).toContain('优先关注 0 个')
+})
+
+it('separates the class graph from student search and resets student scope on class changes', async () => {
+  api.get.mockImplementation(async (_url, {params}) => ({data:{...data,individual:!!params.studentId}}))
+  const view = mount(MasteryPanel, {
+    props:{classId:10, initial:'graph', graphOnly:true},
+    global:{plugins:[ElementPlus], stubs:{MasteryGraph:true}},
+  })
+  await flushPromises()
+  const mode = (label:string) => view.findAll('.audience input').find(input => input.attributes('value') === label)!
+  expect(view.find('.student-choice').exists()).toBe(false)
+  await mode('student').setValue()
+  expect(view.find('mastery-graph-stub').exists()).toBe(false)
+  expect(view.get('.actions .el-dropdown button').attributes('disabled')).toBeDefined()
+  view.findAllComponents(ElSelect).find(select=>select.classes().includes('student-choice'))!.vm.$emit('update:modelValue',36)
+  await flushPromises()
+  expect(api.get.mock.lastCall?.[1].params).toMatchObject({classId:10,studentId:36})
+  await view.setProps({classId:20})
+  await flushPromises()
+  expect(api.get.mock.lastCall?.[1].params).toMatchObject({classId:20,studentId:undefined})
+  expect(view.find('.student-choice').exists()).toBe(false)
+  expect(view.find('mastery-graph-stub').exists()).toBe(true)
 })

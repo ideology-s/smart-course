@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useListTable } from '../../composables/useListTable'
 import { computed, inject, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { CopyDocument, Download, Plus, Search, Upload } from '@element-plus/icons-vue'
@@ -266,10 +267,11 @@ async function importClasses() {
     busy.value = false
   }
 }
+useListTable(rows)
 </script>
 
 <template>
-  <div class="sc-page classes-page">
+  <div class="sc-page list-page classes-page">
     <div class="sc-head">
       <h1>班级管理</h1>
       <div class="sc-tools">
@@ -278,7 +280,7 @@ async function importClasses() {
         <el-button type="primary" :icon="Plus" @click="openForm()">新建教学班</el-button>
       </div>
     </div>
-    <section class="sc-panel">
+    <section class="sc-panel list-stack">
       <div class="sc-head class-filters">
         <div class="sc-tools">
           <el-input v-model="keyword" clearable :prefix-icon="Search" placeholder="搜索教学班名称" style="width:230px" />
@@ -291,7 +293,7 @@ async function importClasses() {
         <el-button v-if="selected.length" type="danger" plain :disabled="busy" @click="remove([...selected])">删除所选（{{ selected.length }}）</el-button>
         <span v-else>共 {{ filtered.length }} 个教学班</span>
       </div>
-      <el-table v-loading="busy" :data="rows" row-key="id" empty-text="当前范围暂无教学班" @selection-change="selected = $event">
+      <el-table ref="listTable" class="list-table" height="100%" scrollbar-always-on v-loading="busy" :data="rows" row-key="id" empty-text="当前范围暂无教学班" @selection-change="selected = $event">
         <el-table-column type="selection" width="42" />
         <el-table-column label="教学班" prop="className" min-width="165" show-overflow-tooltip />
         <el-table-column label="学期" prop="semester" min-width="140" show-overflow-tooltip />
