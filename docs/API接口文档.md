@@ -9,7 +9,7 @@ Python 编程与数据分析基础  |  教学评价与学情分析  |  V1.0
 ## 第一章  项目与接口概述
 本系统对一门 Python 课程提供多教学班的考核和学习分析。教学班承载成员、任务、考试、成绩与视频记录，知识点按课程维护。子项目二可读取教师负责班级的聚合结果和单人在班成绩。跨系统开发先读第二至四章和第十七章。
 
-主应用运行时共有 167 条路径、205 个方法与路径组合。附录 D 为完整索引，openapi.json 可导入接口客户端。它基于运行服务导出，另补充动态对象、鉴权与二进制响应。接口中的编号是样例，来自隔离环境或合成示例。实际调用需使用本环境返回的编号。具体得分和统计按调用时的数据库快照决定。
+主应用运行时共有 169 条路径、207 个方法与路径组合。附录 D 为完整索引，openapi.json 可导入接口客户端。它基于运行服务导出，另补充动态对象、鉴权与二进制响应。接口中的编号是样例，来自隔离环境或合成示例。实际调用需使用本环境返回的编号。具体得分和统计按调用时的数据库快照决定。
 
 边界包括 3 个未启用的旧路由，详见附录 C。可选 Kingbase 兼容模块不属于本版主应用契约。AI 章节以真实文件解析、受控模拟返回和教师确认后的数据说明格式，不承诺在线供应商一定响应。
 
@@ -195,7 +195,7 @@ GET /api/papers/ai-weaknesses?classId=17
 响应中的 `classId`、`className` 标识分析对象，`assessedCount` 是有成绩的知识点数。`weakPoints` 各项含 `nodeId`、`name`、平均掌握度 `average`（百分数）、有效人数 `valid`、低于 60% 的人数 `weakCount` 和小样本标记 `small`。平均掌握度低于 60% 或至少半数有效学生低于 60% 时列入。先列样本充分的知识点，各组按掌握度升序。少于两次考试、两道题、三名学生或有效人数不足全班一半时标为小样本，仅作参考。
 
 ### AI 组卷
-POST /api/papers/ai-generate
+先调用 `POST /api/papers/ai-preview` 生成预览。教师可以多次修改，只有确认时才创建试卷和题目关联。原 `/api/papers/ai-generate` 已停用。
 
 | 组卷方向 `focusMode` | 输入与选题方式 |
 | --- | --- |
@@ -221,7 +221,12 @@ POST /api/papers/ai-generate
 
 题量为 1 至 100，难度比例之和为 1。知识点范围留空可从本课程公共题库和教师可用的自建题中选择。指定范围后，每道题至少关联其中一个知识点，整卷须覆盖全部指定知识点。班级模式下，范围内须有可用薄弱点且至少命中一道题。优先题充足时要求题量过半，题型、难度或题库限制下以可行组合的命中量为准。无成绩、无薄弱点、条件冲突时返回 400 并提示调整。校验失败不保存试卷。
 
-成功返回已保存的课程试卷，班级仅用作分析依据，不自动发布。创建人取当前登录教师。`ruleJson` 记录原始组卷条件、最低重点题量 `minPriorityCount`、实际命中题号 `matchedQuestionIds` 和最终选题。
+预览返回 `previewId`、`paperTitle`、`durationMinutes`、`totalScore` 和按题号排列的 `questions`。每题含题库编号 `id`、题干、题型、难度、选项、答案、解析、知识点和本卷分值 `questionScore`。答案和解析仅供教师预览，不发送给模型。
+
+- `POST /api/papers/ai-revise` 接收 `{"previewId":"当前预览编号","prompt":"把第 3 题换成列表切片题"}`。每轮修改要求为 1 至 300 个字符。模型参考当前选题、分值和最近五轮要求，在原条件内调整。成功后返回完整的新预览和新的 `previewId`，旧编号失效。修改失败可继续使用当前预览。
+- `POST /api/papers/ai-confirm` 接收 `{"previewId":"最新预览编号"}`。服务端核对题目可用性、内容和知识点后按预览顺序保存，返回课程试卷。确认时不调用模型，不自动发布。创建人取当前登录教师，班级仅用作分析依据。`ruleJson` 记录原始组卷条件、最低重点题量 `minPriorityCount`、实际命中题号 `matchedQuestionIds` 和最终选题。
+
+预览仅限创建教师使用，每一版自生成起在服务端内存中保留 1 小时，服务重启后失效。确认成功后该编号不能重复使用。预览失效或题目内容变化时返回 409，请重新生成预览。
 
 ### 保存试卷
 POST /api/papers
@@ -1023,7 +1028,9 @@ GET /api/gradebook?classId=700&page=1&pageSize=20 返回 students 和 stats，GE
 | PUT | /api/notifications/{notificationId}/read | 登录 | — |
 | GET | /api/papers | 教师 | Q classId knowledgeNodeIds |
 | POST | /api/papers | 教师 |  B JSON |
-| POST | /api/papers/ai-generate | 教师 |  B JSON |
+| POST | /api/papers/ai-confirm | 教师 |  B Confirmation |
+| POST | /api/papers/ai-preview | 教师 |  B JSON |
+| POST | /api/papers/ai-revise | 教师 |  B Revision |
 | GET | /api/papers/ai-weaknesses | 教师 | Q classId* |
 | POST | /api/papers/generation | 教师 |  B JSON |
 | PUT | /api/papers/{id} | 教师 |  B JSON |

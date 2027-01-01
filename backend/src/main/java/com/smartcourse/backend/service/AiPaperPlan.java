@@ -61,6 +61,41 @@ record AiPaperPlan(AiPaperFocus focus, List<Question> candidates, List<Long> pri
         return new AiPaperPlan(focus, selected.stream().map(byId::get).toList(), available, minimum, suggested);
     }
 
+    // Keep every row of the preview in order. Search the full authorized pool for the new
+    // preference before limiting the context, without changing the original focus quota.
+    AiPaperPlan forRevision(List<Question> pool, List<AiPaperGenerateService.SelectedQuestion> rows,
+                            String prompt, List<String> previousPrompts) {
+        var current = rows.stream().map(AiPaperGenerateService.SelectedQuestion::questionId).toList();
+        var byId = pool.stream().collect(Collectors.toMap(Question::getId, q -> q));
+        var preferred = new AiPaperFocus(AiPaperFocus.Mode.TEACHER_FOCUS, prompt, List.of()).priorities(pool);
+        var ids = new LinkedHashSet<>(preferred);
+        if (!previousPrompts.isEmpty()) {
+            var prior = new AiPaperFocus(AiPaperFocus.Mode.TEACHER_FOCUS, String.join("，", previousPrompts), List.of());
+            ids.addAll(prior.priorities(pool));
+        }
+        candidates.forEach(q -> ids.add(q.getId()));
+        pool.forEach(q -> ids.add(q.getId()));
+        // Reserve a compatible alternative for each type and difficulty when available.
+        // The workflow accepts at most LIMIT candidates (including the current questions).
+        record Slot(String type, String difficulty) {}
+        var slots = current.stream().map(byId::get).map(q -> new Slot(q.getQuestionType(), q.getDifficulty()))
+                .collect(Collectors.toSet());
+        var selected = new LinkedHashSet<>(current);
+        ids.removeAll(selected);
+        for (Long id : ids) {
+            Question q = byId.get(id);
+            if (slots.remove(new Slot(q.getQuestionType(), q.getDifficulty()))) selected.add(id);
+            if (slots.isEmpty()) break;
+        }
+        selected.addAll(ids);
+        int cap = Math.min(LIMIT, Math.max(candidates.size(), current.size() + 12));
+        var choices = selected.stream().limit(cap).map(byId::get).toList();
+        var priorities = focus.priorities(choices);
+        if (current.stream().filter(priorities::contains).count() < minPriorityCount)
+            throw new BusinessException(409,"组卷重点或可用题目已变化，请返回设置重新生成。");
+        return new AiPaperPlan(focus, choices, priorities, minPriorityCount, current);
+    }
+
     // Bank scores are relative weights. Give the model a complete, balanced example
     // instead of asking it to add the original scores up to an unrelated target.
     List<AiPaperGenerateService.SelectedQuestion> scoredTemplate(JsonNode target) {

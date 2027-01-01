@@ -17,6 +17,7 @@ import com.smartcourse.backend.repository.QuestionRepository;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -24,7 +25,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 class AiPaperGenerateServiceTest {
 
     @Test
-    void generatePaperUsesDifyWorkflowAndPersistsSelectedQuestions() {
+    void difySelectionIsOnlyPersistedOnConfirmation() {
         DifyGatewayService difyGatewayService = mock(DifyGatewayService.class);
         QuestionRepository questionRepository = mock(QuestionRepository.class);
         ExamPaperRepository examPaperRepository = mock(ExamPaperRepository.class);
@@ -42,9 +43,6 @@ class AiPaperGenerateServiceTest {
         ReflectionTestUtils.setField(service, "bindings", mock(KnowledgeBindingService.class));
         ReflectionTestUtils.setField(service, "entityManager", mock(jakarta.persistence.EntityManager.class));
         PaperKnowledgeService paperKnowledge = mock(PaperKnowledgeService.class);
-        when(paperKnowledge.prepare(List.of(11L, 12L))).thenReturn(Map.of(
-                11L,new PaperKnowledgeService.Prepared(List.of(5L),"{}",null),
-                12L,new PaperKnowledgeService.Prepared(List.of(6L),"{}",null)));
         ReflectionTestUtils.setField(service, "paperKnowledge", paperKnowledge);
         TestAiRouter.set(service, "dify.paper-generate-workflow-key", "app-paper-key");
 
@@ -52,6 +50,9 @@ class AiPaperGenerateServiceTest {
         Question fill = question(12L, "FILL", "MEDIUM", "Python 列表下标从几开始？", "5");
         single.displayKnowledge(List.of(5L), List.of("函数定义"), List.of(5L), List.of());
         fill.displayKnowledge(List.of(6L), List.of("列表"), List.of(6L), List.of());
+        when(paperKnowledge.prepare(List.of(11L, 12L))).thenReturn(Map.of(
+                11L,new PaperKnowledgeService.Prepared(List.of(5L),PaperKnowledgeService.capture(single),null),
+                12L,new PaperKnowledgeService.Prepared(List.of(6L),PaperKnowledgeService.capture(fill),null)));
         when(questionRepository.findByClassIdAndDeletedFalse(3L)).thenReturn(List.of(single, fill));
         when(difyGatewayService.runWorkflow(
                 eq("http://localhost/v1"),
@@ -77,15 +78,19 @@ class AiPaperGenerateServiceTest {
             return paper;
         });
 
-        ExamPaper paper = service.generatePaper(Map.of(
+        var preview = service.preview(Map.of(
                 "classId", 3,
                 "paperTitle", "Python 基础测试",
                 "durationMinutes", 60,
                 "createdBy", 8,
                 "questionTypeCounts", Map.of("single", 1, "fill", 1),
                 "difficultyRatios", Map.of("easy", 0.5, "medium", 0.5, "hard", 0)
-        ));
+        ), null, Set.of(3L));
 
+        org.mockito.Mockito.verifyNoInteractions(examPaperRepository, examPaperQuestionRepository);
+        assertThat(preview.durationMinutes()).isEqualTo(60);
+        assertThat(preview.questions()).extracting(AiPaperGenerateService.PreviewQuestion::id).containsExactly(11L, 12L);
+        ExamPaper paper = service.confirm(preview.previewId(), 8L, null, Set.of(3L));
         assertThat(paper.getId()).isEqualTo(99L);
         assertThat(paper.getPaperTitle()).isEqualTo("Python 基础 AI 测试卷");
         assertThat(paper.getGenerateType()).isEqualTo("AI");
@@ -146,6 +151,24 @@ class AiPaperGenerateServiceTest {
                 .hasMessageContaining("冲突");
         assertThatThrownBy(() -> AiPaperPlan.prepare(weakness(),List.of(other,fill),rules,List.of()))
                 .hasMessageContaining("薄弱点");
+    }
+
+    @Test
+    void revisionKeepsTheCurrentOrderAndReservesAlternativesWithinTheWorkflowLimit() {
+        var pool = new java.util.ArrayList<Question>();
+        for (long i = 1; i <= 120; i++) pool.add(tagged(i, "SINGLE", "EASY", 5));
+        pool.add(tagged(121,"FILL","HARD",6));
+        pool.add(tagged(122,"FILL","HARD",6));
+        var plan = new AiPaperPlan(new AiPaperFocus(AiPaperFocus.Mode.BALANCED,"",List.of()),
+                pool.subList(0,100),List.of(),0,List.of());
+        var rows = new java.util.ArrayList<AiPaperGenerateService.SelectedQuestion>();
+        rows.add(new AiPaperGenerateService.SelectedQuestion(121L, BigDecimal.ONE));
+        for (long i = 1; i <= 93; i++) rows.add(new AiPaperGenerateService.SelectedQuestion(i, BigDecimal.ONE));
+        var revision = plan.forRevision(pool,rows,"换第 1 题",List.of());
+        assertThat(revision.candidates()).hasSize(100);
+        assertThat(revision.candidates()).extracting(Question::getId).startsWith(121L,1L,2L).contains(122L,94L);
+        assertThat(revision.suggestedQuestionIds()).containsExactlyElementsOf(rows.stream()
+                .map(AiPaperGenerateService.SelectedQuestion::questionId).toList());
     }
 
     @Test

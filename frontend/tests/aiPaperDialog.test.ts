@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import ElementPlus, { ElInputNumber, ElSegmented, ElSelect } from 'element-plus'
+import ElementPlus, { ElInputNumber, ElSegmented, ElSelect, ElSwitch } from 'element-plus'
 import AiPaperDialog from '../src/components/teacher/AiPaperDialog.vue'
 import KnowledgeTagInput from '../src/components/teacher/KnowledgeTagInput.vue'
 import { teaching } from '../src/stores/teaching'
@@ -15,11 +15,16 @@ vi.mock('../src/stores/teaching', () => ({ teaching: { classes: [
 
 const point = { nodeId: 63, name: '列表切片', average: 42.5, valid: 8, weakCount: 5, small: false }
 const report = { classId: 17, className: '甲班', assessedCount: 6, weakPoints: [point] }
+const preview = (id: number, stem = '列表如何切片？') => ({
+  previewId: 'version-' + id, paperTitle: 'Python 课堂小测', totalScore: 10, durationMinutes: 15,
+  questions: [{ id, questionType: 'SINGLE', difficulty: 'MEDIUM', stem, optionsJson: '["a[:2]","a[2]"]',
+    answerJson: '"A"', analysis: '不含终止下标', score: 5, questionScore: 10, knowledgeNodeNames: ['列表切片'] }],
+})
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   vi.resetAllMocks()
   teaching.classId = 17
-  request.post.mockResolvedValue({ data: { id: 88 } })
+  request.post.mockResolvedValue({ data: preview(88) })
 })
 
 async function openDialog() {
@@ -41,8 +46,9 @@ async function openDialog() {
     view.getComponent(KnowledgeTagInput).vm.$emit('update:modelValue', ids)
     await flushPromises()
   }
-  const submit = () => view.findAll('button').find(b => b.text() === '生成试卷')!
-  return { view, mode, chooseClass, scope, submit }
+  const button = (label: string) => view.findAll('button').find(b => b.text() === label)!
+  const submit = () => button('生成预览')
+  return { view, mode, chooseClass, scope, submit, button }
 }
 
 it('keeps the form concise and only warns about the difficulty total when it is invalid', async () => {
@@ -97,13 +103,14 @@ it('analyzes the current class automatically and submits only the class, prefere
   await view.get('textarea').setValue('  侧重代码阅读  ')
   await submit().trigger('click')
   await flushPromises()
-  expect(request.post).toHaveBeenCalledWith('/api/papers/ai-generate', {
+  expect(request.post).toHaveBeenCalledWith('/api/papers/ai-preview', {
     focusMode: 'CLASS_WEAKNESS', classId: 17, focusText: '侧重代码阅读',
     paperTitle: 'Python 课程测验', durationMinutes: 60, totalScore: 100, createdBy: 11,
     knowledgeNodeIds: [63, 42], questionTypeCounts: { single: 6, multiple: 2, fill: 4, short: 2 },
     difficultyRatios: { easy: 0.4, medium: 0.4, hard: 0.2 },
   }, expect.objectContaining({ timeout: 195000 }))
-  expect(view.emitted('done')).toHaveLength(1)
+  expect(view.emitted('done')).toBeUndefined()
+  expect(view.get('.paper-preview').text()).toContain('Python 课堂小测')
 })
 
 it('explains an unsupported analysis route and retries the selected class after the service is updated', async () => {
@@ -183,7 +190,8 @@ it('requires a teacher focus, trims it, and keeps the hard scope on failure and 
   await submit().trigger('click')
   await flushPromises()
   expect(request.post.mock.lastCall?.[1]).toEqual(payload)
-  expect(view.emitted('done')).toHaveLength(1)
+  expect(view.emitted('done')).toBeUndefined()
+  expect(view.find('.paper-preview').exists()).toBe(true)
 })
 
 it('preserves balanced generation without leaking either mode’s context after switching', async () => {
@@ -202,4 +210,83 @@ it('preserves balanced generation without leaking either mode’s context after 
   expect(payload.focusMode).toBe('BALANCED')
   expect(payload).not.toHaveProperty('classId')
   expect(payload).not.toHaveProperty('focusText')
+})
+
+it('shows the selected questions and revises the latest preview before a single explicit confirmation', async () => {
+  const { view, submit, button } = await openDialog()
+  await submit().trigger('click')
+  await flushPromises()
+  const paper = view.get('.paper-preview')
+  expect(paper.text()).toContain('总分 10 分')
+  expect(paper.text()).toContain('15 分钟')
+  expect(paper.text()).toContain('列表如何切片')
+  expect(paper.text()).toContain('a[:2]')
+  expect(paper.text()).toContain('不含终止下标')
+  view.getComponent(ElSwitch).vm.$emit('update:modelValue', false)
+  await flushPromises()
+  expect(paper.text()).not.toContain('不含终止下标')
+  expect(request.post).toHaveBeenCalledTimes(1)
+  expect(view.emitted('done')).toBeUndefined()
+  await view.get('textarea').setValue('  ')
+  expect(button('按要求修改').element.disabled).toBe(true)
+  for (const id of [89, 90]) {
+    const prompt = '换成第 ' + id + ' 道题'
+    await view.get('textarea').setValue('  ' + prompt + '  ')
+    request.post.mockResolvedValueOnce({ data: preview(id, '新题 ' + id) })
+    await button('按要求修改').trigger('click')
+    await flushPromises()
+    expect(request.post).toHaveBeenLastCalledWith('/api/papers/ai-revise',
+      { previewId: 'version-' + (id - 1), prompt }, expect.objectContaining({ timeout: 195000 }))
+    expect(view.get('.printed-question.changed').text()).toContain('新题 ' + id)
+    expect(view.get('textarea').element.value).toBe('')
+    expect(view.emitted('done')).toBeUndefined()
+  }
+  let finish!: (response: unknown) => void
+  request.post.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  await button('确认组卷').trigger('click')
+  expect(button('按要求修改').element.disabled).toBe(true)
+  expect(button('返回设置').element.disabled).toBe(true)
+  await button('确认组卷').trigger('click')
+  expect(request.post).toHaveBeenCalledTimes(4)
+  expect(request.post).toHaveBeenLastCalledWith('/api/papers/ai-confirm', { previewId: 'version-90' }, expect.anything())
+  expect(view.emitted('done')).toBeUndefined()
+  finish({ data: { id: 901 } })
+  await flushPromises()
+  expect(view.emitted('done')).toHaveLength(1)
+})
+
+it('keeps the preview and prompt after a failed revision, and never saves on back or cancel', async () => {
+  const { view, submit, button, mode } = await openDialog()
+  await mode('TEACHER_FOCUS')
+  await view.get('textarea').setValue('考查切片')
+  await submit().trigger('click')
+  await flushPromises()
+  request.post.mockRejectedValueOnce(new Error('请稍后重试'))
+  await view.get('textarea').setValue('换掉第 1 题')
+  await button('按要求修改').trigger('click')
+  await flushPromises()
+  expect(view.get('[role="alert"]').text()).toContain('请稍后重试')
+  expect(view.get('textarea').element.value).toBe('换掉第 1 题')
+  expect(view.get('.paper-preview').text()).toContain('列表如何切片')
+  await button('返回设置').trigger('click')
+  expect(view.get('textarea').element.value).toBe('考查切片')
+  await button('取消').trigger('click')
+  expect(view.emitted('close')).toHaveLength(1)
+  expect(view.emitted('done')).toBeUndefined()
+  expect(request.post).toHaveBeenCalledTimes(2)
+})
+
+it('retains the same preview for a retry when saving fails', async () => {
+  const { view, submit, button } = await openDialog()
+  await submit().trigger('click')
+  await flushPromises()
+  request.post.mockRejectedValueOnce(new Error('保存失败')).mockResolvedValueOnce({ data: { id: 12 } })
+  await button('确认组卷').trigger('click')
+  await flushPromises()
+  expect(view.text()).toContain('保存失败')
+  expect(view.emitted('done')).toBeUndefined()
+  await button('确认组卷').trigger('click')
+  await flushPromises()
+  expect(request.post.mock.calls[1]).toEqual(request.post.mock.calls[2])
+  expect(view.emitted('done')).toHaveLength(1)
 })

@@ -242,8 +242,8 @@ public class ExamPaperController {
         return ApiResponse.success(mastery.paperWeaknesses(classId));
     }
 
-    @PostMapping("/papers/ai-generate")
-    public ApiResponse<ExamPaper> generateAiPaper(
+    @PostMapping("/papers/ai-preview")
+    public ApiResponse<AiPaperGenerateService.Preview> generateAiPaper(
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestBody Map<String, Object> body
     ) {
@@ -252,7 +252,22 @@ public class ExamPaperController {
         ensureTeacherClass(classId, teacherId);
         Map<String, Object> request = new LinkedHashMap<>(body);
         request.put("createdBy", teacherId);
-        return ApiResponse.success(aiPaperGenerateService.generateCoursePaper(request, course.courseId(), access.classIds()));
+        return ApiResponse.success(aiPaperGenerateService.preview(request, course.courseId(), access.classIds()));
+    }
+
+    public record Revision(String previewId, String prompt) {}
+    public record Confirmation(String previewId) {}
+
+    @PostMapping("/papers/ai-revise")
+    public ApiResponse<AiPaperGenerateService.Preview> reviseAiPaper(@RequestBody Revision body) {
+        return ApiResponse.success(aiPaperGenerateService.revise(body.previewId(), body.prompt(),
+                access.teacherId(), course.courseId(), access.classIds()));
+    }
+
+    @PostMapping("/papers/ai-confirm")
+    public ApiResponse<ExamPaper> confirmAiPaper(@RequestBody Confirmation body) {
+        return ApiResponse.success(aiPaperGenerateService.confirm(body.previewId(),
+                access.teacherId(), course.courseId(), access.classIds()));
     }
 
     @org.springframework.transaction.annotation.Transactional

@@ -30,7 +30,9 @@ data:[DONE]
 |---|---|---|
 | POST /api/ai/knowledge-graph-draft | 课程编辑教师，JSON courseId 为当前 Python 课程 | nodes 每个含 name、code、description、difficulty、level、parentCode，edges 每个含 sourceCode、targetCode、relationType、weight。返回预览，保存草稿另走 POST /api/knowledge/drafts |
 | POST /api/ai/course-catalog-draft | 课程编辑教师，multipart/form-data 传 courseId 与 file。DOC、DOCX、PDF、TXT、MD 必须可提取正文 | nodes 每个含 title、nodeType、code、parentCode、knowledgePoints。父级为 null 的章从 1 开始，节形如 1.1。预览确认后由 PUT /api/course/chapters 追加，取消不保存 |
-| POST /api/papers/ai-generate | 教师。paperTitle、durationMinutes、totalScore、questionTypeCounts、difficultyRatios、knowledgeNodeIds，可选 classId。创建者从登录身份取值 | 返回已保存的 ExamPaper，含 id、paperTitle、durationMinutes、totalScore、generateType 等。无效结果不落库。发布另走 POST /api/papers/{id}/publish |
+| POST /api/papers/ai-preview | 教师。paperTitle、durationMinutes、totalScore、questionTypeCounts、difficultyRatios、knowledgeNodeIds，可选 classId、focusMode、focusText | 返回 previewId、标题、时长、总分和完整题目预览。预览有效期为 1 小时，尚未创建试卷 |
+| POST /api/papers/ai-revise | 教师。当前 previewId 和 1 至 300 个字符的 prompt | 按当前预览和补充要求修改，成功时返回新预览，替换旧编号。可多轮修改 |
+| POST /api/papers/ai-confirm | 教师。最新 previewId | 核对题库内容后保存并返回 ExamPaper，创建者从登录身份取值。发布另走 POST /api/papers/{id}/publish |
 
 组卷时知识点使用当前课程的有效节点 ID，空数组表示不限定。题量为非负整数，比例之和为 1。候选题必须可用，分值最多两位小数。模型只返回候选 questionId 和 questionScore。教师指定的时长优先。手动 POST /api/papers、规则 POST /api/papers/generation 仍独立可用。
 

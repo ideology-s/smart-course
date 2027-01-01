@@ -3,18 +3,30 @@ import TablePagination from '../TablePagination.vue'
 import KnowledgeTags from '../KnowledgeTags.vue'
 import { useTablePage } from '../../composables/useTablePage'
 import { useListTable } from '../../composables/useListTable'
-import { computed, inject, reactive, ref, watch } from 'vue'
+import { computed, inject, nextTick, reactive, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp } from '@element-plus/icons-vue'
-import { generateAiPaper, getPaperWeaknesses, type AiPaperFocus, type PaperWeaknesses } from '../../api/papers'
+import { confirmAiPaper, previewAiPaper, reviseAiPaper, getPaperWeaknesses,
+  type AiPaperFocus, type AiPaperPreview, type PaperWeaknesses } from '../../api/papers'
 import { authState } from '../../stores/authStorage'
 import { teaching } from '../../stores/teaching'
 import { examError } from '../../utils/examSession'
 import KnowledgeTagInput from './KnowledgeTagInput.vue'
+import PaperPreviewContent from './PaperPreviewContent.vue'
+import { displayType } from './questionData'
 
 const emit = defineEmits<{ close: []; done: [] }>()
 const showTeacherToast = inject<(message: string) => void>('showTeacherToast')
 const aiPaperGenerating = ref(false)
+const saving = ref(false)
+const busy = computed(() => aiPaperGenerating.value || saving.value)
 const generationError = ref('')
+const preview = ref<AiPaperPreview>()
+const previewBody = ref<HTMLElement>()
+const previewRows = computed(() => preview.value?.questions.map(q => ({ ...q, questionType: displayType(q) })) ?? [])
+const answers = ref(true)
+const prompt = ref('')
+const changedIds = ref<number[]>([])
+const revisionNote = ref('')
 const focusOptions = [
   { label: '均衡覆盖', value: 'BALANCED' },
   { label: '班级薄弱点', value: 'CLASS_WEAKNESS' },
@@ -87,13 +99,13 @@ watch([aiPaperForm, focusMode, focusText, classId], () => { generationError.valu
 
 const submitAiPaper = async () => {
   const createdBy = authState.user?.id
-  if (!createdBy || aiPaperGenerating.value || !canGenerate.value) return
+  if (!createdBy || busy.value || preview.value || !canGenerate.value) return
 
   aiPaperGenerating.value = true
   generationError.value = ''
   const preference = focusText[focusMode.value].trim()
   try {
-    await generateAiPaper({
+    const { data } = await previewAiPaper({
       focusMode: focusMode.value,
       ...(classMode.value ? { classId: classId.value } : {}),
       ...(preference ? { focusText: preference } : {}),
@@ -114,8 +126,9 @@ const submitAiPaper = async () => {
       knowledgeNodeIds: [...aiPaperForm.knowledgeNodeIds],
       createdBy,
     })
-    emit('done')
-    showTeacherToast?.('已生成试卷，请核对后发布')
+    preview.value = data
+    await nextTick()
+    previewBody.value?.scrollIntoView?.({ block: 'start' })
   } catch (error) {
     generationError.value = examError(error, '生成失败，请检查题库数量或使用规则组卷。')
   } finally {
@@ -123,15 +136,71 @@ const submitAiPaper = async () => {
   }
 }
 
+async function revise() {
+  const current = preview.value
+  const instruction = prompt.value.trim()
+  if (!current || !instruction || busy.value) return
+  aiPaperGenerating.value = true
+  generationError.value = ''
+  try {
+    const { data } = await reviseAiPaper(current.previewId, instruction)
+    changedIds.value = data.questions.filter((q, index) => {
+      const before = current.questions[index]
+      return before?.id !== q.id || before.questionScore !== q.questionScore
+    }).map(q => q.id)
+    revisionNote.value = changedIds.value.length
+      ? `本轮更新了 ${changedIds.value.length} 道题，已标出`
+      : data.paperTitle !== current.paperTitle ? '本轮仅更新了试卷名称' : '本轮试卷未变化，可换个要求或调整组卷设置'
+    preview.value = data
+    prompt.value = ''
+    await nextTick()
+    const target = previewBody.value?.querySelector('.changed') ?? previewBody.value
+    target?.scrollIntoView?.({ block: 'start' })
+  } catch (error) {
+    generationError.value = examError(error, '修改失败，已保留当前预览，请重试。')
+  } finally {
+    aiPaperGenerating.value = false
+  }
+}
+
+async function confirm() {
+  if (!preview.value || busy.value) return
+  saving.value = true
+  generationError.value = ''
+  try {
+    await confirmAiPaper(preview.value.previewId)
+    emit('done')
+    showTeacherToast?.('组卷完成，试卷已保存至试卷管理')
+  } catch (error) {
+    generationError.value = examError(error, '保存失败，请重试。')
+  } finally {
+    saving.value = false
+  }
+}
+
+function backToSettings() {
+  if (busy.value) return
+  preview.value = undefined
+  generationError.value = ''
+  revisionNote.value = ''
+  changedIds.value = []
+  prompt.value = ''
+}
+
 const {page,pageSize,visibleRows}=useTablePage(()=>inScope.value)
 useListTable(page,pageSize,inScope)
 </script>
 
 <template>
-    <el-dialog :model-value="true" title="AI 组卷" @close="emit('close')" style="margin-block:auto" align-center width="920px"
-      :close-on-click-modal="false" :show-close="!aiPaperGenerating" :close-on-press-escape="!aiPaperGenerating"
+    <el-dialog :model-value="true" :title="preview ? 'AI 组卷预览（未保存）' : 'AI 组卷'" @close="emit('close')"
+      style="margin-block:auto" align-center :width="preview ? '1080px' : '920px'"
+      :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy"
       class="exam-dialog ai-paper-dialog">
-      <el-form class="ai-paper-form" label-position="top" :disabled="aiPaperGenerating" @submit.prevent>
+      <div v-if="preview" ref="previewBody" :aria-busy="aiPaperGenerating">
+        <PaperPreviewContent :rows="previewRows" :title="preview.paperTitle" :minutes="preview.durationMinutes"
+          :answers="answers" :changed-ids="changedIds" />
+      </div>
+      <el-form v-else class="ai-paper-form" label-position="top" :disabled="aiPaperGenerating" @submit.prevent>
         <div class="analysis-block ai-paper-grid">
           <el-form-item label="试卷名称">
             <el-input v-model="aiPaperForm.title" placeholder="Python 基础测验" maxlength="120" />
@@ -247,8 +316,30 @@ useListTable(page,pageSize,inScope)
       </el-form>
       <template #footer>
         <div v-if="generationError" role="alert" class="generation-error">{{ generationError }}</div>
-        <el-button :disabled="aiPaperGenerating" @click="emit('close')">取消</el-button>
-        <el-button type="primary" :loading="aiPaperGenerating" :disabled="!canGenerate" @click="submitAiPaper">生成试卷</el-button>
+        <div v-if="preview" class="preview-footer">
+          <div class="preview-tools">
+            <el-switch v-model="answers" active-text="教师视图" inactive-text="学生预览" aria-label="显示教师视图" />
+            <span aria-live="polite">{{ aiPaperGenerating ? '正在根据要求修改试卷…' : revisionNote }}</span>
+          </div>
+          <div class="revision-form">
+            <el-input v-model="prompt" type="textarea" :rows="2" resize="none" maxlength="300" :disabled="busy"
+              aria-label="修改要求" placeholder="例如，把第 3 题换成考查列表切片的题目，保留其他题目。"
+              :show-word-limit="prompt.length >= 250" />
+            <el-button type="primary" plain :loading="aiPaperGenerating" :disabled="saving || !prompt.trim()" @click="revise">
+              按要求修改
+            </el-button>
+          </div>
+          <div class="preview-actions">
+            <span v-if="prompt.trim() && !aiPaperGenerating" class="pending-prompt">修改要求尚未应用，确认将保存当前预览。</span>
+            <span v-else>修改时沿用原组卷条件，确认后保存当前预览。</span>
+            <el-button :disabled="busy" @click="backToSettings">返回设置</el-button>
+            <el-button type="primary" :loading="saving" :disabled="aiPaperGenerating" @click="confirm">确认组卷</el-button>
+          </div>
+        </div>
+        <template v-else>
+          <el-button :disabled="aiPaperGenerating" @click="emit('close')">取消</el-button>
+          <el-button type="primary" :loading="aiPaperGenerating" :disabled="!canGenerate" @click="submitAiPaper">生成预览</el-button>
+        </template>
       </template>
     </el-dialog>
 </template>
@@ -275,6 +366,19 @@ useListTable(page,pageSize,inScope)
 .ai-type-grid label { display:flex; gap:8px; align-items:center; white-space:nowrap; }
 .ai-paper-form .is-warning, .generation-error { color:#a04a0c; }
 .generation-error { text-align:left; margin-bottom:10px; }
+.preview-footer { display:grid; gap:12px; padding-top:10px; border-top:1px solid var(--el-border-color-lighter); text-align:left; }
+.preview-tools, .preview-actions, .revision-form { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; }
+.preview-tools { justify-content:space-between; color:var(--el-color-primary); }
+.revision-form .el-textarea { flex:1; min-width:0; }
+.preview-actions > span { color:var(--el-text-color-regular); margin-right:auto; }
+.preview-actions .pending-prompt { color:#a04a0c; }
+.preview-actions .el-button { margin-left:0; }
+.preview-actions { justify-content:flex-end; }
+@media (max-width:640px) {
+  .preview-footer { gap:8px; }
+  .preview-actions > span { width:100%; font-size:13px; }
+  .revision-form .el-button { padding-inline:10px; }
+}
 @media (max-width:820px) {
   .ai-paper-grid, .ai-type-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .weak-points { order:1; flex-basis:100%; }
