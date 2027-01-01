@@ -41,8 +41,8 @@ function remove(id:number,i:number){
       <span v-if="pointTotalMismatch(q.id,q.maxScore)" class="warn" role="alert">得分点合计应为 {{q.maxScore}} 分</span>
       <div v-for="(pt,i) in model.points[q.id]" :key="i" class="point"><el-input v-model="pt.name" maxlength="80" placeholder="得分点名称"/><el-input-number v-model="pt.maxScore" :controls="false" :min="0.01" :max="q.maxScore" :precision="2"/><el-button text @click="remove(q.id,i)">删除</el-button></div>
     </article>
-    <details><summary>评分要求、参考内容与扣分说明</summary>
-      <label>评分要求<el-input type="textarea" v-model="model.requirements" maxlength="2500"/></label>
+    <details><summary>批改要求、参考内容与扣分说明</summary>
+      <label>批改要求<el-input type="textarea" v-model="model.requirements" maxlength="2500" placeholder="适用于本任务的所有提交"/></label>
       <label>参考内容<el-input type="textarea" v-model="model.reference" maxlength="2500"/></label>
       <label>扣分说明<el-input type="textarea" v-model="model.deductions" maxlength="2500"/></label>
     </details>

@@ -55,7 +55,7 @@ const button = (page: VueWrapper, label: string) => page.findAll('button').find(
 const score = (page: VueWrapper) => page.getComponent(ElInputNumber).props('modelValue')
 const comment = (page: VueWrapper) => page.get<HTMLTextAreaElement>('#student-comment').element.value
 
-it('单段作答直接显示原文，批改要求不再附带可见性小字', async () => {
+it('单段作答直接显示原文，个性化要求不再附带可见性小字', async () => {
   const page = await openReview({
     ...desk(), scope: '提交正文 · 1 处', blocks: [{ location: '正文第 1 段', text: '检查空列表' }],
   })
@@ -147,7 +147,8 @@ it.each([
 it('无需输入即可一键评估，仍由教师定分', async () => {
   const page = await openReview(desk())
   expect(page.get('.ai-status').text()).toBe('未评估')
-  expect(page.text()).toContain('批改要求（选填）')
+  expect(page.text()).toContain('个性化要求（选填）')
+  expect(page.get('#grading-note').attributes('aria-label')).toBe('个性化要求')
   expect(page.get('.send').findAll('button')).toHaveLength(1)
   expect(page.get('.send button').text()).toBe('一键评估')
   request.post.mockResolvedValueOnce({ data: {} })

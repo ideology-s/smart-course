@@ -92,14 +92,15 @@ async function toggleFollowUp(){
       </div>
     </div>
     <div v-if="!reason" v-show="exam || !advice.suggestionId || followUp" id="grading-composer" class="composer">
-      <label v-if="exam || !advice.suggestionId" for="grading-note">{{advice.suggestionId?'追问或复评':'批改要求（选填）'}}</label>
+      <label v-if="exam || !advice.suggestionId" for="grading-note">{{advice.suggestionId?'追问或复评':'个性化要求（选填）'}}</label>
       <el-input ref="noteInput" id="grading-note" v-model="note" type="textarea" :rows="advice.suggestionId?2:3"
-        :aria-label="advice.suggestionId?'追问或复评':'批改要求'" resize="vertical" :maxlength="1000" :disabled="busy"
+        :aria-label="advice.suggestionId?'追问或复评':'个性化要求'" resize="vertical" :maxlength="1000" :disabled="busy"
+        :placeholder="advice.suggestionId?'':exam?'仅针对这份答卷补充要求':'仅针对这份作业补充要求'"
         @keydown.ctrl.enter.prevent="canGenerate && emit('generate')"/>
       <div class="send">
         <template v-if="exam && !advice.suggestionId">
           <el-button :type="hasNote?'default':'primary'" :loading="generating&&!hasNote" :disabled="busy || hasNote"
-            :title="hasNote?'清空批改要求即可一键评估':'直接按评分标准评估'"
+            :title="hasNote?'清空个性化要求即可一键评估':'按任务批改要求和评分标准评估'"
             @click="emit('generate')">{{generating&&!hasNote?'正在评估…':'一键评估'}}</el-button>
           <el-button :type="hasNote?'primary':'default'" :loading="generating&&hasNote" :disabled="busy || !hasNote"
             @click="emit('generate')">{{generating&&hasNote?'正在评估…':'按要求评估'}}</el-button>

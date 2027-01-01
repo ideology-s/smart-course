@@ -72,17 +72,25 @@ async function showBasis(){
   const first=panel.value?.querySelector<HTMLDetailsElement>('.section details')
   if(first)first.open=true
 }
-async function load(){
+async function load(keepEdits=false){
   locked.value=true;error.value=''
   try{
     const data=await read<Desk>(url)
     desk.value=data
+    if(keepEdits){
+      form.value.share=false
+      return
+    }
     const saved=data.confirmed??data.draft
     form.value={score:props.initialScore,comment:props.initialComment,share:false,...saved}
     dims.value={...saved?.dimensions}
   }catch(e){error.value=problem(e)}finally{locked.value=false}
 }
-onMounted(load)
+onMounted(()=>load())
+function refreshRubric(){
+  return load(true)
+}
+defineExpose({rubric:computed(()=>desk.value?.rubric),locked,refreshRubric})
 async function generate(){
   const note=teacherNote.value.trim()
   if(!desk.value||locked.value||reason.value||(generated.value&&!note))return
@@ -163,10 +171,10 @@ function split(text:string){
     </div>
     <div class="analysis-block review">
       <header class="review-head"><b>作业评分</b>
-        <ReviewTools v-if="desk" :tid="tid" :id="id" :desk="desk" @refresh="load"/>
+        <ReviewTools v-if="desk" :tid="tid" :id="id" :desk="desk" @refresh="refreshRubric"/>
       </header>
       <el-skeleton v-if="locked&&!desk" :rows="4" animated/>
-      <p v-if="error" class="notice" role="alert">{{error}} <el-button link @click="load">重新读取</el-button></p>
+      <p v-if="error" class="notice" role="alert">{{error}} <el-button link @click="load(!!desk)">重新读取</el-button></p>
       <template v-if="desk">
         <div class="summary" aria-live="polite">
           <div><span>AI 建议分</span>

@@ -32,7 +32,7 @@ export const path=(tid:number,id?:number)=>'/api/grading/tasks/'+tid+(id?'/items
 const config={skipGlobalErrorMessage:true}
 export async function read<T>(url:string){return (await request.get<unknown,{data:T}>(url,config)).data}
 export async function send<T=void>(url:string,data:unknown={}){return (await request.post<unknown,{data:T}>(url,data,{...config,timeout:195000})).data}
-export const saveRubric=(tid:number,r:Rubric)=>request.put(path(tid)+'/rubric',r,config)
+export const saveRubric=(tid:number,r:Rubric)=>request.put<unknown,{data:Rubric}>(path(tid)+'/rubric',r,config)
 export const problem=(e:unknown)=>e instanceof Error?e.message:'操作未完成，请刷新后核对'
 export function weighted(d:Partial<Scale>,weights:Scale,max:number){
   if(!codes.every(k=>typeof d[k]==='number' && Number.isFinite(d[k])))return undefined

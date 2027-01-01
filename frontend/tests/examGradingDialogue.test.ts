@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import ElementPlus from 'element-plus'
+import { DOMWrapper, enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import ElementPlus, { ElMessage } from 'element-plus'
 import TeacherTaskSubmissionsView from '../src/views/teacher/TeacherTaskSubmissionsView.vue'
 import { defaults, type Desk, type ExamAdvice, type ReviewRound } from '../src/api/grading'
 
@@ -15,10 +15,11 @@ vi.mock('../src/stores/teaching', () => ({
   teaching: { classes: [{ id: 3, className: 'Python 01 班', semester: '2026-1' }] },
 }))
 enableAutoUnmount(afterEach)
-afterEach(() => { vi.resetAllMocks() })
+afterEach(() => { ElMessage.closeAll(); vi.resetAllMocks() })
 
 const url = '/api/grading/tasks/17/items/81'
 const nextUrl = '/api/grading/tasks/17/items/82'
+const rubricUrl = '/api/grading/tasks/17/rubric'
 const first: ReviewRound = {
   suggestionId: 41, teacherNote: '检查边界条件', teacherReply: '第 2 题缺少空列表的示例。', score: 7, overallComment: '请补充测试。',
 }
@@ -61,7 +62,8 @@ async function openExam(initial = desk(), taskType = 'EXAM', objective = {
     ]),
   }))
   const resources: Record<string, unknown> = {
-    '/api/tasks/17': { id: 17, classId: 3, taskTitle: '函数测验', taskType, status: published ? 'GRADED' : 'PUBLISHED' },
+    '/api/tasks/17': { id: 17, classId: 3, taskTitle: '函数测验', taskType, totalScore: 12, status: published ? 'GRADED' : 'PUBLISHED' },
+    [rubricUrl]: initial.rubric,
     '/api/tasks/17/exam-paper': {
       paperTitle: 'Python 测验', totalScore: 12,
       questions: [
@@ -82,7 +84,7 @@ async function openExam(initial = desk(), taskType = 'EXAM', objective = {
   const page = mount(TeacherTaskSubmissionsView, {
     global: {
       plugins: [ElementPlus], provide: { showTeacherToast: vi.fn() },
-      stubs: { ReviewBatch: true, ReviewTools: true, ReportReview: true },
+      stubs: { ReviewBatch: true, ReviewTools: true },
     },
   })
   await flushPromises()
@@ -93,6 +95,84 @@ const button = (page: VueWrapper, label: string) => page.findAll('button').find(
 const note = (page: VueWrapper) => page.get<HTMLTextAreaElement>('#grading-note')
 const marks = (page: VueWrapper) => page.findAll<HTMLInputElement>('.plain-score-input input')
 const comments = (page: VueWrapper) => page.findAll<HTMLTextAreaElement>('.exam-question textarea')
+
+it.each(['HOMEWORK', 'EXAM'])('%s 保存整体批改要求后保留教师输入，个性化要求随新版本单独提交', async taskType => {
+  const initial = desk()
+  initial.rubric = { ...defaults(), version: 5, reference: '参考解法', requirements: '核对算法' }
+  const { page, resources } = await openExam(initial, taskType)
+  expect(page.get('.filter-form .task-requirements').text()).toContain('核对算法')
+  expect(note(page).attributes('aria-label')).toBe('个性化要求')
+  await note(page).setValue('检查这份答案的第二段')
+  if (taskType === 'HOMEWORK') {
+    await page.get('.summary input').setValue('8')
+    await page.get('#student-comment').setValue('手写评语')
+  } else await marks(page)[0]!.setValue('4')
+  await page.get('.task-requirements button').trigger('click')
+  await flushPromises()
+  const dialog = new DOMWrapper(document.body).get('[role="dialog"]')
+  const input = dialog.get<HTMLTextAreaElement>('textarea[aria-label="任务批改要求"]')
+  expect(input.element.value).toBe('核对算法')
+  await input.setValue('  接受等价解法  ')
+  const updated = { ...initial.rubric, requirements: '接受等价解法' }
+  const saved = { ...updated, version: 6 }
+  request.put.mockResolvedValueOnce({ data: saved })
+  resources[url] = { ...desk(), revision: 'after-save', rubric: saved }
+  await dialog.get('button.el-button--primary').trigger('click')
+  await flushPromises()
+  expect(request.put).toHaveBeenCalledExactlyOnceWith(rubricUrl, updated, expect.anything())
+  expect(request.post).not.toHaveBeenCalled()
+  expect(page.get('.task-requirements button').text()).toBe('接受等价解法')
+  expect(note(page).element.value).toBe('检查这份答案的第二段')
+  if (taskType === 'HOMEWORK') {
+    expect(Number(page.get<HTMLInputElement>('.summary input').element.value)).toBe(8)
+    expect(page.get<HTMLTextAreaElement>('#student-comment').element.value).toBe('手写评语')
+  } else expect(marks(page)[0]!.element.value).toBe('4')
+  await button(page, '按要求评估').trigger('click')
+  await flushPromises()
+  expect(request.post).toHaveBeenCalledExactlyOnceWith(url + '/generate?force=false',
+    { revision: 'after-save', teacherNote: '检查这份答案的第二段' }, expect.anything())
+  await note(page).setValue('上一份的补充')
+  await button(page, '下一份').trigger('click')
+  await flushPromises()
+  expect(page.get('.task-requirements button').text()).toBe('接受等价解法')
+  expect(page.text()).not.toContain('上一份的补充')
+  if (taskType === 'EXAM') expect(note(page).element.value).toBe('')
+})
+
+it('没有选中提交时仍可清空任务要求，保存失败后可重试', async () => {
+  const initial = desk()
+  initial.rubric = { ...defaults(), version: 3, requirements: '核对算法' }
+  const { page } = await openExam(initial, 'HOMEWORK')
+  await page.get('input[aria-label="学生姓名或学号"]').setValue('无匹配学生')
+  expect(page.find('#grading-note').exists()).toBe(false)
+  await page.get('.task-requirements button').trigger('click')
+  await flushPromises()
+  const dialog = new DOMWrapper(document.body).get('[role="dialog"]')
+  const save = dialog.get('button.el-button--primary')
+  expect(save.attributes('disabled')).toBeDefined()
+  await dialog.get('textarea').setValue('  ')
+  request.put.mockRejectedValueOnce(new Error('保存失败'))
+  await save.trigger('click')
+  await flushPromises()
+  expect(dialog.get('[role="alert"]').text()).toBe('保存失败')
+  expect(page.get('.task-requirements button').text()).toBe('核对算法')
+  request.put.mockResolvedValueOnce({ data: { ...initial.rubric, version: 4, requirements: '' } })
+  await save.trigger('click')
+  await flushPromises()
+  expect(request.put).toHaveBeenLastCalledWith(rubricUrl, { ...initial.rubric, requirements: '' }, expect.anything())
+  expect(page.get('.task-requirements button').text()).toContain('设置本任务')
+  expect(request.post).not.toHaveBeenCalled()
+})
+
+it('只读任务可查看批改要求，其他类型任务不显示入口', async () => {
+  const { page } = await openExam({ ...desk(), state: 'PUBLISHED' })
+  await page.get('.task-requirements button').trigger('click')
+  await flushPromises()
+  const dialog = new DOMWrapper(document.body).get('[role="dialog"]')
+  expect(dialog.get('textarea[aria-label="任务批改要求"]').attributes('readonly')).toBeDefined()
+  expect(dialog.text()).not.toContain('保存批改要求')
+  expect((await openExam(desk(), 'READING')).page.find('.task-requirements').exists()).toBe(false)
+})
 
 it.each(['HOMEWORK', 'EXAM'])('%s 批改页不重复显示任务类型、状态、班级和人数，保留学号与个人状态', async taskType => {
   const { page } = await openExam(desk(), taskType)

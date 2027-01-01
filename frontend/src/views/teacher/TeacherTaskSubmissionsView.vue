@@ -6,6 +6,7 @@ import GradingDialogue from '../../components/teacher/GradingDialogue.vue'
 import ReviewBatch from '../../components/teacher/ReviewBatch.vue'
 import ReviewTools from '../../components/teacher/ReviewTools.vue'
 import ReportReview from '../../components/teacher/ReportReview.vue'
+import TaskGradingRequirements from '../../components/teacher/TaskGradingRequirements.vue'
 import { read, send, path, type Desk } from '../../api/grading'
 import ExamQuestionReview from '../../components/teacher/ExamQuestionReview.vue'
 import { isObjectiveQuestion, type ExamQuestion } from '../../components/teacher/examReview'
@@ -95,8 +96,13 @@ const selectedStatus = ref<string>('全部')
 const selectedSubmission = ref<StudentSubmission | null>(null)
 const aiExamGradingLoading = ref(false)
 const examDesk=ref<Desk>()
+const reportReview=ref<InstanceType<typeof ReportReview>>()
 const shareExam=ref(false)
 const deskKey=ref(0)
+function refreshRequirements(){
+  if(task.value.type==='exam')void loadSuggestion()
+  else void reportReview.value?.refreshRubric()
+}
 function pickWork(id:number){
   const next=submissions.value.find(s=>(task.value.type==='exam'?s.attemptId:s.submissionId)===id)
   if(next){
@@ -702,6 +708,9 @@ const saveSubmissionScore = async () => {
           </el-select>
         </el-form-item>
         <div class="filter-actions"><el-button type="primary" :icon="Search" @click="handleSearch">搜索</el-button><el-button :icon="Refresh" @click="handleReset">重置</el-button></div>
+        <TaskGradingRequirements v-if="task.type==='homework'||task.type==='exam'" :key="task.id" :tid="task.id"
+          :editable="canGrade" :current="task.type==='exam'?examDesk?.rubric:reportReview?.rubric"
+          :busy="task.type==='exam'?aiExamGradingLoading||savingExam:reportReview?.locked" @saved="refreshRequirements"/>
       </el-form>
     </el-card>
 
@@ -827,7 +836,7 @@ const saveSubmissionScore = async () => {
           </div>
         </template>
 
-        <ReportReview v-else-if="selectedSubmission.submissionId" :key="task.id+'-'+selectedSubmission.submissionId+'-'+deskKey"
+        <ReportReview v-else-if="selectedSubmission.submissionId" ref="reportReview" :key="task.id+'-'+selectedSubmission.submissionId+'-'+deskKey"
           :tid="task.id" :id="selectedSubmission.submissionId" :editable="canGrade"
           :max="task.maxScore" :requirement="task.requirement" :url="resolveAttachmentUrl(selectedSubmission.attachmentUrl)"
           :filename="selectedSubmission.attachmentName" :text="selectedSubmission.homeworkText"
@@ -899,6 +908,7 @@ const saveSubmissionScore = async () => {
 .submission-topbar :deep(.el-button:hover) { color: var(--el-color-primary); }
 
 .filter-card {
+  container-type: inline-size;
   margin-bottom: 16px;
   border: 1px solid #dfe7f0;
   border-radius: 8px;
@@ -911,6 +921,16 @@ const saveSubmissionScore = async () => {
   grid-template-columns: minmax(220px, 340px) minmax(220px, 268px) auto;
   align-items: center;
   gap: 14px;
+}
+.filter-form:has(.task-requirements) {
+  grid-template-columns: minmax(190px, 1fr) minmax(200px, .8fr) max-content minmax(300px, 1.75fr);
+}
+@container (max-width: 920px) {
+  .filter-form:has(.task-requirements) { grid-template-columns: 1fr 1fr max-content; }
+  .task-requirements { grid-column: 1 / -1; }
+}
+@container (max-width: 640px) {
+  .filter-form:has(.task-requirements) { grid-template-columns: 1fr; }
 }
 
 .filter-form :deep(.el-form-item) { margin-bottom: 0; }
@@ -1172,7 +1192,7 @@ const saveSubmissionScore = async () => {
   .submission-page { padding: 18px; display: block; height: auto; }
   .submission-topbar { flex-wrap: wrap; gap:8px; }
   .submission-topbar > strong { flex-basis:125px; }
-  .filter-form,
+  .filter-form, .filter-form:has(.task-requirements),
   .submission-master-detail,
   .record-metric-grid,
   .tracking-metrics,
@@ -1180,7 +1200,6 @@ const saveSubmissionScore = async () => {
   .submission-master-detail { grid-template-rows: auto; overflow: visible; }
   .submission-student-list { max-height: 280px; }
   .submission-content-panel { overflow: visible; }
-  .filter-actions,
   .record-panel-head,
   .tracking-panel-head,
   .exam-paper-head,
@@ -1188,6 +1207,7 @@ const saveSubmissionScore = async () => {
   .submission-score-section,
   .submission-score-control,
   .submission-progress-detail { align-items: stretch; flex-direction: column; }
-  .filter-actions :deep(.el-button) { width: 100%; }
+  .filter-actions { gap: 10px; }
+  .filter-actions :deep(.el-button) { flex: 1; margin: 0; }
 }
 </style>
