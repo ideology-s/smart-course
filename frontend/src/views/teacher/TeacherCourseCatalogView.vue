@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { taskTitle } from '../../utils/taskTitle'
 import { computed, inject, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import type { UploadFile, UploadUserFile } from 'element-plus'
@@ -249,7 +250,7 @@ const classLabel = (id?: number | null) => {
 const resourceLabel = (resource: CourseResource) =>
   (resource.resourceTitle || resource.fileName || '资源 #' + resource.id) + classLabel(resource.classId)
 const taskLabel = (task: LearningTask) =>
-  (task.taskTitle || '任务 #' + task.id) + classLabel(task.classId)
+  (taskTitle(task.taskTitle) || '任务 #' + task.id) + classLabel(task.classId)
 const nodeIdSet = (nodes: CatalogNode[]) => new Set(nodes.map((node) => node.id))
 
 const selectedDetail = computed(() => {
@@ -605,7 +606,6 @@ const goCourseHome = () => {
       <el-card class="catalog-tree-card" shadow="never">
         <div class="panel-title-row">
           <h2>章节</h2>
-          <span>共 {{ currentNodes.length }} 个节点</span>
         </div>
 
         <div class="catalog-tree">
@@ -751,7 +751,7 @@ const goCourseHome = () => {
           <el-icon class="upload-icon"><Upload /></el-icon>
           <div class="el-upload__text">拖放或点击选择大纲文件</div>
           <template #tip>
-            <div class="el-upload__tip">支持可提取正文的 Word、PDF、TXT 和 Markdown，最大 6 MB。</div>
+            <div class="el-upload__tip">Word、PDF、TXT 或 Markdown，需可提取正文，最大 6 MB。</div>
           </template>
         </el-upload>
         </template>
@@ -908,7 +908,6 @@ const goCourseHome = () => {
   padding: 0 24px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   border-bottom: 1px solid #edf1f7;
 }
 
@@ -916,11 +915,6 @@ const goCourseHome = () => {
   margin: 0;
   color: #20363e;
   font-size: 18px;
-}
-
-.panel-title-row span {
-  color: #64748b;
-  font-size: 14px;
 }
 
 .catalog-tree {

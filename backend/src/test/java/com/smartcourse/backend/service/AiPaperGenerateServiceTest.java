@@ -1,6 +1,7 @@
 package com.smartcourse.backend.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -12,7 +13,6 @@ import com.smartcourse.backend.entity.ExamPaperQuestion;
 import com.smartcourse.backend.entity.Question;
 import com.smartcourse.backend.repository.ExamPaperQuestionRepository;
 import com.smartcourse.backend.repository.ExamPaperRepository;
-import com.smartcourse.backend.repository.QuestionKnowledgeRepository;
 import com.smartcourse.backend.repository.QuestionRepository;
 import java.math.BigDecimal;
 import java.util.List;
@@ -27,13 +27,12 @@ class AiPaperGenerateServiceTest {
     void generatePaperUsesDifyWorkflowAndPersistsSelectedQuestions() {
         DifyGatewayService difyGatewayService = mock(DifyGatewayService.class);
         QuestionRepository questionRepository = mock(QuestionRepository.class);
-        QuestionKnowledgeRepository questionKnowledgeRepository = mock(QuestionKnowledgeRepository.class);
         ExamPaperRepository examPaperRepository = mock(ExamPaperRepository.class);
         ExamPaperQuestionRepository examPaperQuestionRepository = mock(ExamPaperQuestionRepository.class);
         AiPaperGenerateService service = new AiPaperGenerateService(
                 TestAiRouter.router(difyGatewayService),
                 questionRepository,
-                questionKnowledgeRepository,
+                mock(KnowledgeMasteryService.class),
                 examPaperRepository,
                 examPaperQuestionRepository
         );
@@ -43,12 +42,16 @@ class AiPaperGenerateServiceTest {
         ReflectionTestUtils.setField(service, "bindings", mock(KnowledgeBindingService.class));
         ReflectionTestUtils.setField(service, "entityManager", mock(jakarta.persistence.EntityManager.class));
         PaperKnowledgeService paperKnowledge = mock(PaperKnowledgeService.class);
-        when(paperKnowledge.snapshots(List.of(11L, 12L))).thenReturn(Map.of(11L, List.of(5L), 12L, List.of(6L)));
+        when(paperKnowledge.prepare(List.of(11L, 12L))).thenReturn(Map.of(
+                11L,new PaperKnowledgeService.Prepared(List.of(5L),"{}",null),
+                12L,new PaperKnowledgeService.Prepared(List.of(6L),"{}",null)));
         ReflectionTestUtils.setField(service, "paperKnowledge", paperKnowledge);
         TestAiRouter.set(service, "dify.paper-generate-workflow-key", "app-paper-key");
 
         Question single = question(11L, "SINGLE", "EASY", "Python 中定义函数的关键字是？", "5");
         Question fill = question(12L, "FILL", "MEDIUM", "Python 列表下标从几开始？", "5");
+        single.displayKnowledge(List.of(5L), List.of("函数定义"), List.of(5L), List.of());
+        fill.displayKnowledge(List.of(6L), List.of("列表"), List.of(6L), List.of());
         when(questionRepository.findByClassIdAndDeletedFalse(3L)).thenReturn(List.of(single, fill));
         when(difyGatewayService.runWorkflow(
                 eq("http://localhost/v1"),
@@ -94,6 +97,95 @@ class AiPaperGenerateServiceTest {
                 .containsExactly(11L, 12L);
         assertThat(relationCaptor.getAllValues()).extracting(ExamPaperQuestion::getKnowledgeNodeIdsJson)
                 .containsExactly("[5]", "[6]");
+    }
+
+    @Test
+    void oneQuestionCanUseTheOtherValidRoundingToReachTheWeakPoint() {
+        var easy = tagged(1,"SINGLE","EASY",5);
+        var medium = tagged(2,"SINGLE","MEDIUM",6);
+        Map<String,Object> rules = Map.of("questionTypeCounts",Map.of("single",1),
+                "difficultyRatios",Map.of("easy",0.5,"medium",0.5));
+        var plan = AiPaperPlan.prepare(weakness(), List.of(easy,medium),
+                new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(rules),List.of());
+        assertThat(plan.suggestedQuestionIds()).containsExactly(2L);
+        assertThat(plan.minPriorityCount()).isOne();
+        AiPaperGenerateService.validate(rules,List.of(new AiPaperGenerateService.SelectedQuestion(2L,BigDecimal.TEN)),
+                plan.candidates());
+    }
+
+    @Test
+    void focusKeepsBothPriorityQuestionsWhenTheFirstWouldBlockTheSecond() {
+        var pool = List.of(tagged(1,"SINGLE","EASY",6), tagged(2,"SINGLE","MEDIUM",6),
+                tagged(3,"FILL","EASY",6), tagged(4,"FILL","MEDIUM",5));
+        var rules = new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(Map.of(
+                "questionTypeCounts",Map.of("single",1,"fill",1),"difficultyRatios",Map.of("easy",0.5,"medium",0.5)));
+        var teacher = new AiPaperFocus(AiPaperFocus.Mode.TEACHER_FOCUS, "重点考查切片", List.of());
+        for (var focus : List.of(weakness(),teacher)) {
+            var plan = AiPaperPlan.prepare(focus,pool,rules,List.of());
+            assertThat(plan.suggestedQuestionIds()).containsExactly(2L,3L);
+            assertThat(plan.minPriorityCount()).isEqualTo(2);
+            assertThatThrownBy(() -> plan.check(List.of(
+                    new AiPaperGenerateService.SelectedQuestion(1L,BigDecimal.TEN),
+                    new AiPaperGenerateService.SelectedQuestion(4L,BigDecimal.TEN))))
+                    .hasMessageContaining("重点题量");
+        }
+    }
+
+    @Test
+    void prioritiesCannotConsumeTheOnlyDifficultyAvailableForAnotherType() {
+        var blocked = tagged(1,"SINGLE","EASY",6);
+        var feasible = tagged(2,"SINGLE","MEDIUM",6);
+        var fill = tagged(3,"FILL","EASY",5);
+        var other = tagged(4,"SINGLE","MEDIUM",5);
+        var rules = new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(Map.of(
+                "questionTypeCounts",Map.of("single",1,"fill",1),"difficultyRatios",Map.of("easy",0.5,"medium",0.5)));
+        var plan = AiPaperPlan.prepare(weakness(),List.of(blocked,feasible,fill),rules,List.of());
+        assertThat(plan.suggestedQuestionIds()).containsExactlyInAnyOrder(2L,3L);
+        assertThat(plan.minPriorityCount()).isOne();
+        assertThatThrownBy(() -> AiPaperPlan.prepare(weakness(),List.of(blocked,other,fill),rules,List.of()))
+                .hasMessageContaining("冲突");
+        assertThatThrownBy(() -> AiPaperPlan.prepare(weakness(),List.of(other,fill),rules,List.of()))
+                .hasMessageContaining("薄弱点");
+    }
+
+    @Test
+    void suggestedScoresAreExactEvenWhenBankScoresDoNotAddUpToTheTarget() throws Exception {
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var pool = List.of(question(1L,"SINGLE","EASY","函数","4"),
+                question(2L,"FILL","MEDIUM","列表","5"),question(3L,"SHORT","HARD","参数","15"));
+        var plan = new AiPaperPlan(new AiPaperFocus(AiPaperFocus.Mode.BALANCED,"",List.of()),
+                pool,List.of(),0,List.of(2L,1L,3L));
+        for (var total : List.of("24","100","100.01","0.03","1","2999.99","3000")) {
+            Map<String,Object> rules = Map.of("totalScore",new BigDecimal(total));
+            var input = AiPaperGenerateService.buildPaperInput(rules,plan);
+            var context = json.readTree(input.context());
+            assertThat(input.prompt()).contains("恰好有 3 项");
+            assertThat(json.readTree(input.prompt().substring(input.prompt().lastIndexOf('\n') + 1)))
+                    .isEqualTo(context.path("suggestedQuestions"));
+            var result = json.createObjectNode().set("questions",context.path("suggestedQuestions"));
+            var rows = AiPaperGenerateService.parseSelectedQuestions(result,pool);
+            assertThat(rows).extracting(AiPaperGenerateService.SelectedQuestion::questionId).containsExactly(2L,1L,3L);
+            AiPaperGenerateService.validate(rules,rows,pool);
+            if (total.equals("24")) assertThat(rows).extracting(AiPaperGenerateService.SelectedQuestion::questionScore)
+                    .containsExactly(BigDecimal.valueOf(5),BigDecimal.valueOf(4),BigDecimal.valueOf(15));
+        }
+        for (var invalid : List.of("0.02","3000.01"))
+            assertThatThrownBy(() -> plan.scoredTemplate(json.valueToTree(new BigDecimal(invalid))))
+                    .hasMessageContaining("调整总分");
+        var oldContext = json.readTree(AiPaperGenerateService.buildPaperInput(Map.of(),plan).context());
+        assertThat(oldContext.has("suggestedQuestions")).isFalse();
+        assertThat(oldContext.at("/candidateQuestions/0/score").asInt()).isEqualTo(4);
+    }
+
+    private static AiPaperFocus weakness() {
+        return new AiPaperFocus(AiPaperFocus.Mode.CLASS_WEAKNESS,"",List.of(
+                new KnowledgeMasteryService.WeakPoint(6,"切片",BigDecimal.valueOf(35),10,7,false)));
+    }
+
+    private static Question tagged(long id,String type,String difficulty,long nodeId) {
+        var q = question(id,type,difficulty,"表达式结果","10");
+        q.displayKnowledge(List.of(nodeId),List.of(nodeId == 6 ? "切片" : "函数"),List.of(nodeId),List.of());
+        return q;
     }
 
     private static Question question(Long id, String type, String difficulty, String stem, String score) {

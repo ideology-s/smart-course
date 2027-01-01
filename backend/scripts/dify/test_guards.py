@@ -92,6 +92,38 @@ class WorkflowGuardTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 run("paper", dict(self.rules, **bad), self.paper)
 
+    def test_class_paper_counts_only_questions_on_weak_points(self):
+        point = dict(nodeId=4, name="列表切片", average=48.5, valid=10, weakCount=7, small=False)
+        rules = dict(self.rules, knowledgeNodeIds=[], focusMode="CLASS_WEAKNESS", weakPoints=[point],
+                     priorityQuestionIds=[16], minPriorityCount=1, suggestedQuestionIds=[16, 28])
+        rules["candidateQuestions"].append(dict(questionId=38, type="short", difficulty="hard", knowledgeNodeIds=[7]))
+        self.assertEqual(self.paper, run("paper", rules, self.paper))
+        alternate = dict(self.paper, questions=[dict(questionId=38, questionScore=13.35), self.paper["questions"][1]])
+        # The same type, difficulty, and score still fail if the weak topic is skipped.
+        with self.assertRaises(ValueError):
+            run("paper", rules, dict(alternate, minPriorityCount=0, priorityQuestionIds=[38]))
+        for bad in (dict(priorityQuestionIds=[28]), dict(minPriorityCount=0), dict(weakPoints=[]),
+                    dict(weakPoints=[dict(point, valid=0)]), dict(weakPoints=[dict(point, small="false")])):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                run("paper", dict(rules, **bad), self.paper)
+
+    def test_teacher_paper_checks_actual_number_of_priorities(self):
+        rules = dict(self.rules, focusMode="TEACHER_FOCUS", focusText="侧重循环与列表筛选",
+                     priorityQuestionIds=[16, 28], minPriorityCount=2)
+        rules["candidateQuestions"].append(dict(questionId=33, type="single", difficulty="easy", knowledgeNodeIds=[7]))
+        self.assertEqual(self.paper, run("paper", rules, self.paper))
+        with self.assertRaises(ValueError):
+            run("paper", rules, dict(self.paper, questions=[self.paper["questions"][0],
+                                                           dict(questionId=33, questionScore=6.65)]))
+        # The model may infer the intended concept even when there are no literal matches.
+        semantic = dict(rules, priorityQuestionIds=[], minPriorityCount=0)
+        self.assertEqual(self.paper, run("paper", semantic, self.paper))
+        for bad in (dict(focusMode="OTHER"), dict(focusText=" "), dict(focusText="字" * 301),
+                    dict(minPriorityCount=True), dict(minPriorityCount=-1), dict(priorityQuestionIds=[16, 16]),
+                    dict(priorityQuestionIds=[16, 999]), dict(suggestedQuestionIds=[99])):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                run("paper", dict(rules, **bad), self.paper)
+
     def test_untrusted_model_ids_and_score_precision(self):
         rules = dict(candidateQuestions=self.rules["candidateQuestions"])
         for bad in (dict(questionId=999), dict(questionId=28), dict(questionId=True), dict(questionScore=0),

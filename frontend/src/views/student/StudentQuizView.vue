@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { taskTitle } from '../../utils/taskTitle'
 import { computed, ref, onBeforeUnmount, onMounted } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { Clock, Flag, ArrowLeft, ArrowRight } from '@element-plus/icons-vue'
@@ -178,7 +179,7 @@ onBeforeUnmount(() => {
   <section v-if="!active || !session" class="entry" v-loading="loading">
     <template v-if="task">
       <div class="entry-line">{{ task.className }} · {{ receipt ? '已提交' : labels[task.studentStatus] }}</div>
-      <h1>{{ task.taskTitle }}</h1>
+      <h1>{{ taskTitle(task.taskTitle) }}</h1>
       <p>{{ dateText(task.startAt) }} 至 {{ dateText(task.deadlineAt) }}（北京时间）</p>
       <p><span v-if="task.durationMinutes">限时 {{ task.durationMinutes }} 分钟 · </span><span v-if="task.questionCount">{{ task.questionCount }} 题 · </span>满分 {{ task.totalScore }} 分</p>
       <p v-if="task.description" class="notes">{{ task.description }}</p>

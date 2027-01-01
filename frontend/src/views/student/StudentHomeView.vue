@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { taskTitle } from '../../utils/taskTitle'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
@@ -156,8 +157,8 @@ function deadline(task: StudentTaskSummary) {
                 :to="'/student/tasks/' + task.id + (task.taskType === 'EXAM' ? '/quiz' : '')">
                 <el-icon><component :is="taskIcons[task.taskType] || Memo" /></el-icon>
                 <div class="task-info">
-                  <h3 :title="task.taskTitle">{{ task.taskTitle }}</h3>
-                  <span>{{ kind[task.taskType] || '任务' }}{{ task.studentStatus === 'IN_PROGRESS' ? ' · 继续作答' : '' }}</span>
+                  <h3 :title="taskTitle(task.taskTitle)">{{ taskTitle(task.taskTitle) }}</h3>
+                  <span>{{ kind[task.taskType] || '任务' }}{{ task.studentStatus === 'IN_PROGRESS' ? '　继续作答' : '' }}</span>
                 </div>
                 <span class="deadline" :class="{ overdue: task.studentStatus === 'OVERDUE' }">{{ deadline(task) }}</span>
                 <el-icon><ArrowRight /></el-icon>
@@ -191,7 +192,7 @@ function deadline(task: StudentTaskSummary) {
               </header>
               <RouterLink class="grade-row" v-for="g in latest" :key="g.taskId"
                 :to="{ path: '/student/grades', query: { taskId: g.taskId } }">
-                <span :title="g.taskTitle">{{ g.taskTitle }}</span><b>{{ g.score }} / {{ g.totalScore }}</b>
+                <span :title="taskTitle(g.taskTitle)">{{ taskTitle(g.taskTitle) }}</span><b>{{ g.score }} / {{ g.totalScore }}</b>
               </RouterLink>
               <p v-if="!latest.length">暂无已发布成绩</p>
             </section>

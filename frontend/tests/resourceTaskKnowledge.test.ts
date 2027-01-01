@@ -77,6 +77,19 @@ it('filters resource and standalone video records sharing a numeric ID and updat
   await flushPromises()
   expect(request.put).toHaveBeenCalledExactlyOnceWith('/api/videos/2', { knowledgeNodeIds: [13, 52] })
 })
+it('keeps a single upload title and a file drop target for each upload mode', async () => {
+  const page = mount(TeacherResourcesView, { global })
+  await flushPromises()
+  for (const [action, title] of [['上传资源', '上传资源'], ['批量上传', '批量上传资源']]) {
+    await page.findAllComponents(ElButton).find(item => item.text() === action)!.trigger('click')
+    await flushPromises()
+    const dialog = page.findAll('.resource-dialog').find(item => item.find('.el-dialog__title').text() === title)!
+    expect(dialog.get('.resource-import-panel').text()).not.toContain('课程资源')
+    expect(dialog.get('.el-upload-dragger').text()).toContain('点击或拖入')
+    await dialog.findAll('button').find(item => item.text() === '取消')!.trigger('click')
+  }
+})
+
 it('restores PDF tags and avoids overwriting unchanged associations in a metadata update', async () => {
   const page = mount(TeacherResourcesView, { global })
   await flushPromises()
@@ -104,7 +117,9 @@ it('filters indirect task links, suggests exam tags and preserves manual choices
   const picker = page.findAllComponents(KnowledgeTagInput).find(item => !item.props('compact'))!
   expect(picker.props('modelValue')).toEqual([13, 27])
   picker.vm.$emit('update:modelValue', [13])
-  const source = page.findAllComponents(ElSelect).find(item => item.props('placeholder')?.includes('从试卷管理'))!
+  expect(page.text()).not.toContain('来自试卷或资源，可修改')
+  expect(page.text()).not.toContain('试卷满分')
+  const source = page.get('.paper-select-panel').getComponent(ElSelect)
   source.vm.$emit('update:modelValue', 9)
   await flushPromises()
   expect(picker.props('modelValue')).toEqual([13])

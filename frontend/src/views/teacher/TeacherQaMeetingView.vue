@@ -238,7 +238,7 @@ onBeforeUnmount(() => {
               class="video-element"
             />
             <div class="video-overlay">
-              <span class="video-label">我 (教师)</span>
+              <span class="video-label">我</span>
             </div>
             <div v-if="!videoEnabled" class="video-placeholder">
               <VideoCamera />
@@ -322,7 +322,7 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="chatMessages.length === 0" class="empty-chat">
             <ChatDotRound />
-            <span>开始答疑后消息会显示在这里</span>
+            <span>暂无消息</span>
           </div>
         </div>
 

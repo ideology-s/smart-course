@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import TablePagination from '../../components/TablePagination.vue'
+import { useTablePage } from '../../composables/useTablePage'
+import { taskTitle } from '../../utils/taskTitle'
 import { useListTable } from '../../composables/useListTable'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
@@ -8,7 +11,12 @@ import { teaching, scopedClasses, selectScope } from '../../stores/teaching'
 import { useUserStore } from '../../stores/user'
 import { getBook, downloadBook, type BookFilter, type BookStudent, type BookTask, type Book, type GradeRecord } from '../../api/gradebook'
 import { errorText, type ReviewRef } from '../../api/gradeActions'
-import { fmt, pct, dateTime, states, statusChoices, taskTypes, validRange } from '../../components/grades/gradeLabels'
+import { fmt, pct, dateTime, states, gradeTagType, statusChoices, taskTypes, validRange } from '../../components/grades/gradeLabels'
+import TaskCharts from '../../components/grades/TaskCharts.vue'
+import ScoreDistribution from '../../components/grades/ScoreDistribution.vue'
+import GradePlot from '../../components/grades/GradePlot.vue'
+import GradePie from '../../components/grades/GradePie.vue'
+import { submissionRate } from '../../components/grades/gradeCharts'
 import GradeAnalytics from '../../components/grades/GradeAnalytics.vue'
 import GradeRecordDialog from '../../components/grades/GradeRecordDialog.vue'
 import GradeReview from '../../components/grades/GradeReview.vue'
@@ -17,7 +25,7 @@ import WeightForm from '../../components/grades/WeightForm.vue'
 import PublishGrades from '../../components/grades/PublishGrades.vue'
 import MasteryPanel from '../../components/grades/MasteryPanel.vue'
 
-const tabs={student:'学生成绩',tasks:'任务成绩',analysis:'班级学情',mastery:'知识点分析',weights:'成绩组成'}
+const tabs={student:'学生成绩',tasks:'任务成绩',analysis:'班级学情',mastery:'知识点分析'}
 type Tab = keyof typeof tabs
 type Target = ReviewRef & {name:string}
 const route=useRoute(),router=useRouter(),user=useUserStore()
@@ -39,13 +47,31 @@ const taskRows=computed(()=>(book.value?.tasks ?? []).filter(t=>{
   if (f.status==='UNPUBLISHED')return !t.published
   return true
 }).slice().reverse())
+const weightsOpen=ref(false)
+const studentSeries=computed(()=>book.value?.students.map(s=>({
+  label:s.name, value:task.value ? s.record?.percent ?? null : s.stageScore, detail:'学号 '+s.studentNo,
+})) ?? [])
+function openStudent(index:number){
+  const student=book.value?.students[index]
+  if(student) studentId.value=student.studentId
+}
 const tableMode=computed(()=>tab.value==='student' || tab.value==='tasks' && !!task.value)
 const rangeValid=computed(()=>validRange(draft.value.minScore,draft.value.maxScore))
 const possibleTypes=computed(()=>[...new Set(book.value?.tasks.map(t=>t.taskType) || [])])
 const canExport=computed(()=>tableMode.value || tab.value==='analysis')
 const statusList=computed(()=>tab.value==='tasks'&&!draft.value.taskId
   ? statusChoices.filter(s=>s.value==='PUBLISHED'||s.value==='UNPUBLISHED') : statusChoices)
-const taskPage=ref(1)
+const {page:classPage,pageSize:classSize,visibleRows:classes}=useTablePage(()=>scopedClasses.value)
+const {page:taskPage,pageSize:taskSize,visibleRows:visibleTasks}=useTablePage(()=>taskRows.value)
+const narrowScreen=window.matchMedia?.('(max-width: 1399px)')
+const compactTasks=ref(narrowScreen?.matches ?? false)
+const taskWidths=computed(()=>compactTasks.value
+  ? {submission:116,metric:56,status:76,deadline:96}
+  : {submission:120,metric:65,status:86,deadline:140})
+function resizeTasks(event:MediaQueryListEvent) {
+  compactTasks.value=event.matches
+}
+narrowScreen?.addEventListener('change',resizeTasks)
 const page=ref(1),pageSize=ref(10)
 function paginate(next:number,size:number){
   if (pending.value || next===book.value?.page && size===book.value?.pageSize)return
@@ -67,7 +93,7 @@ function initial(){
   const filter:BookFilter={}
   const num=(key:string)=>q[key]!=null && Number.isFinite(Number(q[key])) ? Number(q[key]) : undefined
   filter.page=Number.isInteger(num('page')) && num('page')!>0 ? num('page') : 1
-  filter.pageSize=[10,20,50,100].includes(Number(q.pageSize))?Number(q.pageSize):10
+  filter.pageSize=[5,10,20,50,100].includes(Number(q.pageSize))?Number(q.pageSize):10
   filter.keyword=typeof q.keyword==='string'?q.keyword:undefined
   filter.taskType=typeof q.taskType==='string'?q.taskType:undefined
   filter.taskId=num('taskId')
@@ -77,13 +103,16 @@ function initial(){
   filter.sort=q.sort==='asc'||q.sort==='desc'?q.sort:undefined
   const requested=String(q.tab)
   tab.value=Object.hasOwn(tabs,requested)?requested as Tab:'student'
+  weightsOpen.value=requested==='weights'
   if (num('studentId')) studentId.value=num('studentId')!
   draft.value={...filter}
   current.value=filter
 }
+const listTable=useListTable(tab, page, pageSize, taskPage, taskSize, classPage, classSize, book, taskRows)
 async function load() {
   const ticket=++epoch,id=classId.value
   error.value=''
+  if (tab.value==='tasks' && !task.value) listTable.value?.clearSelection()
   selected.value=[]
   if(!id){book.value=undefined;return}
   pending.value=true
@@ -100,7 +129,9 @@ async function load() {
   }finally{if(ticket===epoch)pending.value=false}
 }
 watch(classId,(id,previous)=>{
+  taskPage.value=1
   book.value=undefined
+  weightsOpen.value=false
   studentId.value=null
   review.value=null
   detail.value=null
@@ -109,7 +140,10 @@ watch(classId,(id,previous)=>{
   else {current.value={page:1,pageSize:10};draft.value={...current.value}}
   if(id) void load()
 },{immediate:true})
-onBeforeUnmount(()=>{epoch++})
+onBeforeUnmount(()=>{
+  epoch++
+  narrowScreen?.removeEventListener('change',resizeTasks)
+})
 function apply(filters:BookFilter) {
   taskPage.value=1
   current.value={...filters}
@@ -132,6 +166,7 @@ function reset(){
 }
 function switchTab(name:Tab){
   if(tab.value===name)return
+  selected.value=[]
   tab.value=name
   const old=current.value
   if (name==='analysis' || name==='student') {draft.value={...old};syncUrl();return}
@@ -163,7 +198,7 @@ function changed(){
 }
 function saved(bookAfter:Book){
   if(bookAfter.classId!==classId.value)return
-  book.value=bookAfter
+  weightsOpen.value=false
   changed()
 }
 async function download() {
@@ -173,168 +208,204 @@ async function download() {
   catch(e){ElMessage.error(errorText(e))}
   finally{downloading.value=false}
 }
-const listMode = computed(() => !classId.value || ['student', 'tasks', 'mastery'].includes(tab.value))
-useListTable(tab, page, pageSize, taskPage, book, taskRows)
 </script>
 
 <template>
-  <div class="sc-page grades" :class="{ 'list-page': listMode }">
+  <div class="sc-page grades" :class="{ 'list-page': !classId }">
     <header class="sc-head">
-      <div class="heading"><h1>成绩管理</h1>
-      </div>
+      <h1>成绩分析</h1>
       <div v-if="classId" class="sc-tools">
-        <el-popover v-if="book && tab!=='mastery' && tab!=='weights'" placement="bottom-end" :width="315" trigger="click" title="成绩统计口径">
+        <el-popover v-if="book && tab!=='mastery'" placement="bottom-end" :width="315" trigger="click" title="成绩统计口径">
           <template #reference><el-button link>统计说明</el-button></template>
           <div class="grade-method">
             <p>阶段成绩按已发布分数和有效权重计算。完成全部考核后才显示最终成绩。</p>
             <p>任务成绩按已批改的记录折算成百分制。均分、及格率和优秀率只统计有效成绩，60 分及格，90 分优秀。</p>
-            <p>待批改和待发布按提交份数统计。</p>
+            <p v-if="tab==='analysis'">教学班对比按各班的成绩权重计算。同卷考试只列出两个班都已发布且有有效成绩的试卷。</p>
           </div>
         </el-popover>
         <el-button v-if="book && canExport" :icon="Download" :loading="downloading" :disabled="!!error || pending" @click="download">{{ task?'导出任务成绩':'导出成绩' }}</el-button>
         <el-button v-if="book && tab==='tasks' && task && !task.published" type="primary" :icon="Promotion" @click="targets=[task.taskId]">发布成绩</el-button>
-        <el-button v-else-if="book && tab==='student'" type="primary" @click="switchTab('tasks')">管理任务成绩</el-button>
       </div>
     </header>
     <section v-if="!classId" class="sc-panel list-stack">
       <div class="sc-head"><h2>选择教学班</h2></div>
-      <el-table ref="listTable" class="list-table" height="100%" scrollbar-always-on :data="scopedClasses" row-key="id" empty-text="当前学期暂无可管理的教学班">
+      <el-table ref="listTable" class="teacher-table list-table" height="100%" scrollbar-always-on :data="classes" row-key="id" empty-text="当前学期暂无可管理的教学班">
         <el-table-column label="教学班" prop="className" min-width="195"/>
         <el-table-column label="学期" prop="semester" min-width="120" />
         <el-table-column label="班级人数" width="120" align="right"><template #default="{row}">{{fmt(row.studentCount)}}</template></el-table-column>
-        <el-table-column label="状态" width="110"><template #default="{row}">{{row.status==='OPEN'?'开放中':'已结课'}}</template></el-table-column>
-        <el-table-column width="156" align="right" label="操作"><template #default="{row}">
-          <el-button link type="primary" @click="changeClass(row.id)">查看成绩</el-button>
+        <el-table-column label="状态" width="110" align="center"><template #default="{row}"><el-tag size="small" :type="row.status==='OPEN'?'success':'info'">{{row.status==='OPEN'?'开放中':'已结课'}}</el-tag></template></el-table-column>
+        <el-table-column width="156" align="center" label="操作"><template #default="{row}">
+          <el-button plain size="small" type="primary" @click="changeClass(row.id)">查看成绩</el-button>
         </template></el-table-column>
       </el-table>
+      <TablePagination v-model:current-page="classPage" v-model:page-size="classSize" :total="scopedClasses.length"/>
     </section>
     <el-result v-else-if="error" icon="warning" title="成绩加载失败" :sub-title="error">
       <template #extra><el-button @click="load">重新加载</el-button><el-button @click="reset">清空筛选</el-button></template>
     </el-result>
     <el-skeleton v-else-if="!book || !stats" :rows="9" animated class="sc-panel"/>
     <template v-else>
-      <section v-if="tab!=='mastery' && tab!=='weights'" class="sc-panel totals" aria-label="成绩概览">
-        <div><span>有效成绩 / 班级人数</span><strong>{{stats.count}} <small>/ {{stats.size}} 人</small></strong></div>
-        <div><span>{{ task ? '任务平均分':'阶段平均分' }}</span><strong>{{fmt(stats.average)}}</strong></div>
-        <div><span>及格率</span><strong>{{pct(stats.passRate)}}</strong></div>
-        <div><span>优秀率</span><strong>{{pct(stats.excellentRate)}}</strong></div>
-        <div><span>待批改 / 待发布</span><strong>{{stats.pending}} <small>/ {{stats.ready}} 份</small></strong></div>
-      </section>
-      <section class="sc-panel grid-panel" :class="{ 'list-stack': listMode }">
+      <section class="grid-panel">
         <nav aria-label="成绩管理功能">
-          <button v-for="(label,key) in tabs" :key="key" type="button" :aria-pressed="tab===key" @click="switchTab(key)">{{label}}</button>
+          <el-tabs :model-value="tab" @tab-change="switchTab($event as Tab)">
+            <el-tab-pane v-for="(label,key) in tabs" :key="key" :label="label" :name="key"/>
+          </el-tabs>
         </nav>
         <template v-if="tab==='mastery'">
           <MasteryPanel fit-list :key="revision" :class-id="classId" :task-id="current.taskId"/>
         </template>
-        <WeightForm v-else-if="tab==='weights'" :book="book" @saved="saved" />
-        <div v-else v-loading="pending" class="results" :class="{ 'list-stack': listMode }">
-          <div v-if="tab==='tasks' && task" class="sc-head">
-            <h2>{{task.taskTitle}}</h2>
-            <div class="sc-tools">
-              <span>已交 {{task.submitted}} / {{task.expected}} 人　已批 {{task.graded}} 人</span>
-              <el-button type="primary" link @click="submissions(task.taskId)">查看提交与批改</el-button>
-              <el-button @click="reset">返回任务列表</el-button>
+        <div v-else v-loading="pending" class="results">
+          <section class="analysis-block grade-filters">
+            <div v-if="tab==='tasks' && task" class="sc-head">
+              <h2>{{taskTitle(task.taskTitle)}}</h2>
+              <div class="sc-tools">
+                <span>已交 {{task.submitted}} / {{task.expected}} 人　已批 {{task.graded}} 人</span>
+                <el-button type="primary" link @click="submissions(task.taskId)">查看提交与批改</el-button>
+                <el-button @click="reset">返回任务列表</el-button>
+              </div>
             </div>
-          </div>
-          <form class="filters" @submit.prevent="search">
-            <el-input v-if="tab!=='tasks' || task" v-model="draft.keyword" clearable placeholder="姓名或学号" :prefix-icon="Search" @clear="search"/>
-            <el-select v-model="draft.taskType" placeholder="考核类型" clearable aria-label="考核类型" @change="draft.taskId=undefined">
-              <el-option v-for="kind in possibleTypes" :key="kind" :label="taskTypes[kind]||kind" :value="kind"/>
-            </el-select>
-            <el-select v-model="draft.taskId" filterable clearable placeholder="教学任务" aria-label="教学任务" class="task-choice">
-              <el-option v-for="item in tasks" :key="item.taskId" :label="item.taskTitle" :value="item.taskId">{{item.taskTitle}} · #{{item.taskId}}</el-option>
-            </el-select>
-            <el-select v-model="draft.status" clearable placeholder="成绩状态" aria-label="成绩状态">
-              <el-option v-for="option in statusList" :key="option.label" :label="option.label" :value="option.value!"/>
-            </el-select>
-            <div v-if="tab!=='tasks' || task" class="range">
-              <el-input-number v-model="draft.minScore" :controls="false" :precision="2" placeholder="最低分" aria-label="最低分"/>
-              <span>至</span><el-input-number v-model="draft.maxScore" :controls="false" :precision="2" placeholder="最高分" aria-label="最高分"/>
-            </div>
-            <div class="sc-tools">
-              <el-button type="primary" native-type="submit" :disabled="!rangeValid">查询</el-button>
-              <el-button :icon="Refresh" @click="reset">重置</el-button>
-            </div>
-          </form>
-          <p v-if="!rangeValid" role="alert" class="invalid">请输入 0 到 100 的分数范围，最低分不能高于最高分。</p>
-          <div v-if="task" class="scope">
-            <span>{{task.published?'成绩已发布':'成绩未发布，仅教师可见'}}</span>
-          </div>
-          <GradeAnalytics v-if="tab==='analysis'" :book="book" :filters="current" @range="selectRange" @task="showTask" />
+            <el-form class="filters" @submit.prevent="search">
+              <el-input v-if="tab!=='tasks' || task" v-model="draft.keyword" clearable placeholder="姓名或学号" :prefix-icon="Search" @clear="search"/>
+              <el-select v-model="draft.taskType" placeholder="考核类型" clearable aria-label="考核类型" @change="draft.taskId=undefined">
+                <el-option v-for="kind in possibleTypes" :key="kind" :label="taskTypes[kind]||kind" :value="kind"/>
+              </el-select>
+              <el-select v-model="draft.taskId" filterable clearable placeholder="教学任务" aria-label="教学任务" class="task-choice">
+                <el-option v-for="item in tasks" :key="item.taskId" :label="taskTitle(item.taskTitle)" :value="item.taskId">
+                  <span class="task-option">{{taskTitle(item.taskTitle)}}<span>#{{item.taskId}}</span></span>
+                </el-option>
+              </el-select>
+              <el-select v-model="draft.status" clearable placeholder="成绩状态" aria-label="成绩状态">
+                <el-option v-for="option in statusList" :key="option.label" :label="option.label" :value="option.value!"/>
+              </el-select>
+              <div v-if="tab!=='tasks' || task" class="range">
+                <el-input-number v-model="draft.minScore" :controls="false" :precision="2" placeholder="最低分" aria-label="最低分"/>
+                <span>至</span><el-input-number v-model="draft.maxScore" :controls="false" :precision="2" placeholder="最高分" aria-label="最高分"/>
+              </div>
+              <div class="sc-tools">
+                <el-button type="primary" native-type="submit" :disabled="!rangeValid">查询</el-button>
+                <el-button :icon="Refresh" @click="reset">重置</el-button>
+              </div>
+            </el-form>
+            <p v-if="!rangeValid" role="alert" class="invalid">请输入 0 到 100 的分数范围，最低分不能高于最高分。</p>
+          </section>
+          <GradeAnalytics v-if="tab==='analysis'" :book="book" :filters="current" :tasks="taskRows"
+            @range="selectRange" @task="showTask"/>
           <template v-else-if="tab==='tasks' && !task">
-            <div class="scope">
-              <span>共 {{taskRows.length}} 项任务</span>
-              <el-button plain type="primary" :disabled="!selected.length" @click="targets=selected.map(t=>t.taskId)">批量发布成绩{{selected.length?'（'+selected.length+'）':''}}</el-button>
-            </div>
-            <el-table ref="listTable" class="list-table" height="100%" scrollbar-always-on :data="taskRows.slice((taskPage-1)*10,taskPage*10)" row-key="taskId" empty-text="暂无符合条件的教学任务" @selection-change="selected=$event">
-              <el-table-column type="selection" width="42" :selectable="(r:BookTask)=>!r.published" />
-              <el-table-column fixed prop="taskTitle" label="任务名称" min-width="204" show-overflow-tooltip>
-                <template #default="{row}">
-                  <button type="button" class="text-button" @click="showTask(row.taskId)">{{row.taskTitle}}</button>
-                  <span class="sc-secondary">{{taskTypes[row.taskType] || row.taskType}} · {{row.totalScore}} 分</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="应参加" prop="expected" align="right" width="78"/>
-              <el-table-column label="已提交" prop="submitted" align="right" width="78"/>
-              <el-table-column label="待批改" prop="pending" align="right" width="78"/>
-              <el-table-column label="已批改" prop="graded" align="right" width="78"/>
-              <el-table-column label="已发布" prop="released" align="right" width="78"/>
-              <el-table-column label="平均分" width="80" align="right"><template #default="{row}">{{fmt(row.average)}}</template></el-table-column>
-              <el-table-column label="最高 / 最低" width="134" align="right"><template #default="{row}">{{fmt(row.highest)}} / {{fmt(row.lowest)}}</template></el-table-column>
-              <el-table-column label="发布状态" width="98"><template #default="{row}">{{row.published?'已发布':'未发布'}}</template></el-table-column>
-              <el-table-column label="截止时间" width="152"><template #default="{row}">{{dateTime(row.deadlineAt)}}</template></el-table-column>
-              <el-table-column label="操作" fixed="right" width="189">
-                <template #default="{row}">
-                  <el-button link type="primary" @click="showTask(row.taskId)">详情</el-button>
-                  <el-button link type="primary" @click="submissions(row.taskId)">{{row.published?'查看提交':'批改'}}</el-button>
-                  <el-button v-if="!row.published" link type="primary" @click="targets=[row.taskId]">发布成绩</el-button>
-                </template>
-              </el-table-column>
-            </el-table>
-            <el-pagination v-if="taskRows.length>10" :total="taskRows.length" :page-size="10" v-model:current-page="taskPage" layout="total, prev, pager, next"/>
+            <TaskCharts v-if="visibleTasks.length" :tasks="visibleTasks" @task="showTask"/>
+            <section class="analysis-records">
+              <div class="scope">
+                <span>任务列表</span>
+                <el-button plain type="primary" :disabled="!selected.length" @click="targets=selected.map(t=>t.taskId)">批量发布成绩{{selected.length?'（'+selected.length+'）':''}}</el-button>
+              </div>
+              <el-table ref="listTable" class="teacher-table list-table task-list" :max-height="taskSize>10?'75vh':undefined" scrollbar-always-on :data="visibleTasks" row-key="taskId" empty-text="暂无符合条件的教学任务" @selection-change="selected=$event">
+                <el-table-column type="selection" width="38" reserve-selection :selectable="(r:BookTask)=>!r.published" />
+                <el-table-column fixed prop="taskTitle" label="任务名称" min-width="138" show-overflow-tooltip>
+                  <template #default="{row}">
+                    <el-button type="primary" link class="grade-link" :title="taskTitle(row.taskTitle)" @click="showTask(row.taskId)">{{taskTitle(row.taskTitle)}}</el-button>
+                    <span class="sc-secondary">{{taskTypes[row.taskType] || row.taskType}}　{{row.totalScore}} 分</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="已提交 / 应参加" :width="taskWidths.submission" align="right">
+                  <template #default="{row}">
+                    <div class="submission">{{row.submitted}} / {{row.expected}}</div>
+                    <el-progress v-if="row.expected" :percentage="submissionRate(row) ?? 0" :stroke-width="5" :show-text="false"/>
+                  </template>
+                </el-table-column>
+                <el-table-column label="待批改" prop="pending" align="center" :min-width="taskWidths.metric"/>
+                <el-table-column label="已批改" prop="graded" align="center" :min-width="taskWidths.metric"/>
+                <el-table-column label="已发布" prop="released" align="center" :min-width="taskWidths.metric"/>
+                <el-table-column label="平均分" :min-width="taskWidths.metric" align="center"><template #default="{row}">{{fmt(row.average)}}</template></el-table-column>
+                <el-table-column label="最高分" :min-width="taskWidths.metric" align="center"><template #default="{row}">{{fmt(row.highest)}}</template></el-table-column>
+                <el-table-column label="最低分" :min-width="taskWidths.metric" align="center"><template #default="{row}">{{fmt(row.lowest)}}</template></el-table-column>
+                <el-table-column label="发布状态" :min-width="taskWidths.status" align="center">
+                  <template #default="{row}"><el-tag size="small" :type="row.published?'success':'info'">{{row.published?'已发布':'未发布'}}</el-tag></template>
+                </el-table-column>
+                <el-table-column label="截止时间" :width="taskWidths.deadline"><template #default="{row}">{{dateTime(row.deadlineAt)}}</template></el-table-column>
+                <el-table-column label="操作" fixed="right" width="208" align="center">
+                  <template #default="{row}">
+                    <el-button-group size="small">
+                      <el-button plain type="primary" @click="showTask(row.taskId)">详情</el-button>
+                      <el-button plain type="primary" @click="submissions(row.taskId)">{{row.published?'查看提交':'批改'}}</el-button>
+                      <el-button v-if="!row.published" type="primary" plain @click="targets=[row.taskId]">发布成绩</el-button>
+                    </el-button-group>
+                  </template>
+                </el-table-column>
+              </el-table>
+              <TablePagination v-model:current-page="taskPage" v-model:page-size="taskSize" :total="taskRows.length"/>
+            </section>
           </template>
           <template v-else>
-            <el-table ref="listTable" class="list-table" height="100%" scrollbar-always-on :key="task?.taskId || 'student'" :data="book.students" row-key="studentId" empty-text="没有符合条件的学生"
-              :default-sort="current.sort ? {prop:'metric',order:current.sort==='desc'?'descending':'ascending'} : undefined" @sort-change="sortColumn">
-              <el-table-column prop="studentNo" label="学号" fixed width="132" show-overflow-tooltip/>
-              <el-table-column prop="name" label="姓名" fixed width="115" show-overflow-tooltip>
-                <template #default="{row}"><button type="button" class="text-button" @click="studentId=row.studentId">{{row.name}}</button></template>
-              </el-table-column>
-              <template v-if="task">
-                <el-table-column prop="metric" label="百分制" sortable="custom" align="right" width="112"><template #default="{row}"><b>{{fmt(row.record?.percent)}}</b></template></el-table-column>
-                <el-table-column label="得分 / 满分" align="right" width="130"><template #default="{row}">{{fmt(row.record?.score)}} / {{task.totalScore}}</template></el-table-column>
-                <el-table-column label="提交时间" width="154"><template #default="{row}">{{dateTime(row.record?.submittedAt)}}</template></el-table-column>
-                <el-table-column label="成绩状态" width="100"><template #default="{row}">{{states[row.record?.status as GradeRecord['status']] || '—'}}</template></el-table-column>
-                <el-table-column label="教师评语" min-width="148" show-overflow-tooltip><template #default="{row}">{{row.record?.comment || '—'}}</template></el-table-column>
-              </template>
-              <template v-else>
-                <el-table-column v-for="(w,i) in book.weights" :key="w.label" :label="w.label+' · '+w.value+'%'" min-width="120" align="right" show-overflow-tooltip>
-                  <template #default="{row}">{{fmt(row.components[i]?.percent)}}</template>
+            <el-row class="student-charts" :class="{ 'with-weights':tab==='student' }" :gutter="16">
+              <el-col v-if="tab==='student'" :xs="24" :sm="9" :md="8" :lg="7" :xl="6">
+                <section class="analysis-block">
+                  <div class="sc-head">
+                    <h2>成绩组成</h2>
+                    <el-button type="primary" link :disabled="pending" @click="weightsOpen=true">设置权重</el-button>
+                  </div>
+                  <GradePie v-if="book.weights.length" :items="book.weights" title="成绩组成" unit="%"
+                    :compact="book.weights.some(w=>w.value<15 || w.label.length>4)"/>
+                  <el-empty v-else description="暂无成绩组成" :image-size="60"/>
+                </section>
+              </el-col>
+              <el-col v-else :xs="24" :sm="12" :lg="10">
+                <ScoreDistribution class="analysis-block" :stats="stats" task @range="selectRange"/>
+              </el-col>
+              <el-col v-if="studentSeries.length" :xs="24" :sm="tab==='student'?15:12" :md="tab==='student'?16:12"
+                :lg="tab==='student'?17:14" :xl="tab==='student'?18:14">
+                <section class="analysis-block comparison">
+                  <h2>本页{{task?'任务成绩':'阶段成绩'}}对比</h2>
+                  <GradePlot :items="studentSeries" mode="student" :title="task?'任务成绩':'阶段成绩'" @pick="openStudent"/>
+                </section>
+              </el-col>
+            </el-row>
+            <section class="analysis-records">
+              <el-table ref="listTable" class="teacher-table list-table" :max-height="pageSize>10?'75vh':undefined" scrollbar-always-on :key="task?.taskId || 'student'" :data="book.students" row-key="studentId" empty-text="没有符合条件的学生"
+                :default-sort="current.sort ? {prop:'metric',order:current.sort==='desc'?'descending':'ascending'} : undefined" @sort-change="sortColumn">
+                <el-table-column prop="studentNo" label="学号" fixed min-width="108" show-overflow-tooltip/>
+                <el-table-column prop="name" label="姓名" fixed min-width="86" show-overflow-tooltip>
+                  <template #default="{row}"><el-button type="primary" link class="grade-link" @click="studentId=row.studentId">{{row.name}}</el-button></template>
                 </el-table-column>
-                <el-table-column prop="metric" label="阶段成绩" sortable="custom" align="right" width="124">
-                  <template #default="{row}"><b :class="{invalid:row.stageScore!=null && row.stageScore<60}">{{fmt(row.stageScore)}}</b></template>
-                </el-table-column>
-                <el-table-column label="已完成权重" align="right" width="118"><template #default="{row}">{{pct(row.completedWeight)}}</template></el-table-column>
-                <el-table-column label="最终成绩" width="102" align="right"><template #default="{row}">{{fmt(row.finalScore)}}</template></el-table-column>
-                <el-table-column label="核算状态" width="112"><template #default="{row}">{{row.finalScore!=null?'已核算':row.stageScore!=null?'阶段成绩':'暂无成绩'}}</template></el-table-column>
-              </template>
-              <el-table-column fixed="right" label="操作" :width="task ? 190 : 108">
-                <template #default="{row}">
-                  <template v-if="task && row.record">
-                    <el-button link type="primary" @click="answer(row.record,row)">详情</el-button>
-                    <el-button link type="primary" @click="submissions(task.taskId,row.studentId)">{{task.published?'查看提交':'批改'}}</el-button>
-                    <el-button v-if="task.published && row.record.sourceId && row.record.score!=null" link type="primary" @click="correction(row.record,row)">更正</el-button>
-                  </template>
-                  <el-button v-else link type="primary" @click="studentId=row.studentId">个人详情</el-button>
+                <template v-if="task">
+                  <el-table-column prop="metric" label="百分制" sortable="custom" align="center" width="112"><template #default="{row}"><b>{{fmt(row.record?.percent)}}</b></template></el-table-column>
+                  <el-table-column label="得分 / 满分" align="center" width="130"><template #default="{row}">{{fmt(row.record?.score)}} / {{task.totalScore}}</template></el-table-column>
+                  <el-table-column label="提交时间" width="154"><template #default="{row}">{{dateTime(row.record?.submittedAt)}}</template></el-table-column>
+                  <el-table-column label="成绩状态" width="100" align="center"><template #default="{row}"><el-tag v-if="row.record?.status" size="small" :type="gradeTagType(row.record?.status)">{{states[row.record?.status as GradeRecord['status']]}}</el-tag><span v-else>—</span></template></el-table-column>
+                  <el-table-column label="教师评语" min-width="148" show-overflow-tooltip><template #default="{row}">{{row.record?.comment || '—'}}</template></el-table-column>
                 </template>
-              </el-table-column>
-            </el-table>
-            <el-pagination v-if="book.total" v-model:current-page="page" v-model:page-size="pageSize" :page-sizes="[10,20,50,100]" :total="book.total"
-              layout="total, sizes, prev, pager, next" @change="paginate" />
+                <template v-else>
+                  <el-table-column v-for="(w,i) in book.weights" :key="w.label" :label="w.label" min-width="98" align="center" show-overflow-tooltip>
+                    <template #default="{row}">{{fmt(row.components[i]?.percent)}}</template>
+                  </el-table-column>
+                  <el-table-column prop="metric" label="阶段成绩" sortable="custom" align="center" min-width="112">
+                    <template #default="{row}">
+                      <b :class="{invalid:row.stageScore!=null && row.stageScore<60}">{{fmt(row.stageScore)}}</b>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="已完成权重" align="center" min-width="104"><template #default="{row}">{{pct(row.completedWeight)}}</template></el-table-column>
+                  <el-table-column label="最终成绩" min-width="90" align="center"><template #default="{row}">{{fmt(row.finalScore)}}</template></el-table-column>
+                  <el-table-column label="核算状态" min-width="98" align="center"><template #default="{row}"><el-tag size="small" :type="row.finalScore!=null?'success':row.stageScore!=null?'primary':'info'">{{row.finalScore!=null?'已核算':row.stageScore!=null?'阶段成绩':'暂无成绩'}}</el-tag></template></el-table-column>
+                </template>
+                <el-table-column fixed="right" label="操作" :width="task ? 210 : 108" align="center">
+                  <template #default="{row}">
+                    <el-button-group v-if="task && row.record" size="small">
+                      <el-button plain type="primary" @click="answer(row.record,row)">详情</el-button>
+                      <el-button plain type="primary" @click="submissions(task.taskId,row.studentId)">{{task.published?'查看提交':'批改'}}</el-button>
+                      <el-button v-if="task.published && row.record.sourceId && row.record.score!=null" type="primary" plain @click="correction(row.record,row)">更正</el-button>
+                    </el-button-group>
+                    <el-button v-else plain size="small" type="primary" @click="studentId=row.studentId">个人详情</el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+              <TablePagination v-model:current-page="page" v-model:page-size="pageSize" :page-sizes="[5,10,20,50,100]"
+                :total="book.total" :disabled="pending" @change="paginate" />
+            </section>
           </template>
         </div>
       </section>
+      <el-dialog v-model="weightsOpen" title="设置成绩权重" width="min(920px,94vw)" align-center style="margin-block:auto"
+        :close-on-click-modal="false" destroy-on-close @closed="route.query.tab==='weights' && syncUrl()">
+        <WeightForm v-if="weightsOpen" :book="book" @saved="saved"/>
+      </el-dialog>
       <PublishGrades v-model="targets" @published="changed" />
       <StudentGradeDrawer v-model="studentId" :class-id="classId" :revision="revision" @answer="answer" @correct="correction" />
       <GradeRecordDialog v-model="detail" :class-id="classId" :revision="revision" @correct="review=detail" @submissions="detail && submissions(detail.taskId,detail.studentId)"/>
@@ -345,45 +416,53 @@ useListTable(tab, page, pageSize, taskPage, book, taskRows)
 
 <style scoped>
 .grades{font-variant-numeric:tabular-nums;gap:15px}
-.heading{display:flex;align-items:baseline;gap:18px}
-.heading span{font-size:14px;color:#4e666e}
-.totals{display:grid;grid-template-columns:repeat(5,1fr);padding:17px 0}
-.totals>div{display:grid;gap:4px;font-size:14px;color:#445d63;padding:0 clamp(15px,1.8vw,34px)}
-.totals>div+div{border-left:1px solid #e2ebe9}
-.totals strong{color:#183c39;font-size:25px;font-weight:600;line-height:1.35}
-.totals small{color:#506769;font-size:16px;font-weight:400}
 .grade-method p{line-height:1.65;margin:0 0 10px}.grade-method p:last-child{margin:0}
-.grid-panel{padding-top:0}
-.grades.list-page .grid-panel { padding-top:0; }
-.list-page nav { margin-bottom:12px; }
-.list-page .scope { margin:0 0 10px; }
+.grade-filters{margin-bottom:16px;padding-block:14px}
+.grade-filters .sc-head{margin-bottom:12px}
+.grade-filters .invalid{margin:10px 0 0}
 @media (max-height: 800px) {
-  .list-page .totals { padding-block:9px; }
-  .list-page nav button { padding-block:11px; }
-  .list-page .filters { margin-bottom:9px; }
+  .grade-filters{padding-block:10px}
 }
-nav{display:flex;gap:30px;border-bottom:1px solid #dfe9e8;margin-bottom:20px}
-nav button{font-size:15px;color:#455a60;padding:17px 0 15px;border:0;border-bottom:3px solid transparent;background:transparent}
-nav button[aria-pressed=true]{font-weight:600;color:#066f63;border-color:#078271}
-nav button:hover,.text-button:hover{color:#159b86}
+nav{display:flex;align-items:center;gap:16px;border-bottom:1px solid #dfe9e8;margin-bottom:14px}
+nav .el-tabs{flex:1;min-width:0}
+nav :deep(.el-tabs__header){margin:0}
+nav :deep(.el-tabs__nav-wrap::after){display:none}
+nav :deep(.el-tabs__item){height:44px;font-size:15px;padding-inline:15px}
+nav :deep(.el-tabs__item.is-active){font-weight:600}
+.submission{margin-bottom:5px}
+.results{--plot-height:clamp(170px,21vh,238px);--compact-pie-height:var(--plot-height)}
+.student-charts{margin-bottom:16px;row-gap:16px}
+.student-charts.with-weights{
+  --plot-height:clamp(168px,calc(33vh - 84px),336px);
+  --pie-height:var(--plot-height);
+  --compact-pie-height:var(--plot-height);
+}
+.student-charts .comparison{display:flex;flex-direction:column}
+.comparison :deep(.plot){flex:1 0 var(--plot-height)}
+.student-charts .el-col{display:flex;min-width:0}
+.student-charts .analysis-block{flex:1}
+.student-charts h2{font-weight:600;font-size:16px;line-height:24px;margin:0}
+.student-charts .sc-head{margin-bottom:0}
+.student-charts :deep(.el-empty){height:var(--plot-height);padding:0}
 .filters,.scope{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px}
-.filters{margin-bottom:14px}
 .filters>.el-input{width:166px}
 .filters .el-select{width:134px}
 .filters .task-choice{width:194px}
+.task-option{display:flex;justify-content:space-between;gap:16px}
+.task-option span{color:var(--el-text-color-regular);font-weight:400}
 .range{display:flex;align-items:center;gap:5px;color:#526971}
 .range .el-input-number{width:78px}
-.scope{color:#62767d;line-height:1.65;margin:12px 0 16px;justify-content:space-between}
+.scope{color:#62767d;line-height:1.65;padding:10px 14px;justify-content:space-between}
 .results .sc-tools{font-size:13px;color:#546a74}
-.text-button{max-width:100%;overflow:hidden;text-overflow:ellipsis;display:block;white-space:nowrap;color:#056f66;font-weight:500;padding:0;border:0;text-align:left;background:none}
+.grade-link{max-width:100%;justify-content:flex-start;padding:0}
+.grade-link :deep(span){display:block;overflow:hidden;text-overflow:ellipsis}
+.scope>span{font-size:16px;font-weight:600;color:#213451}
 .invalid{color:#b34427}
-.grid-panel :deep(.el-table){font-variant-numeric:tabular-nums}
-.grid-panel :deep(.el-table td.el-table__cell){padding:11px 0}
-.grid-panel :deep(.el-table .cell){padding-inline:10px}
-.grid-panel :deep(.el-table .el-button+.el-button){margin-left:9px}
+.grid-panel :deep(.task-list .cell){word-break:normal}
+@media(max-width:1399px){
+ .grid-panel :deep(.task-list .cell){padding-inline:6px}
+}
 @media(max-width:1460px){
  .filters{gap:8px}.filters>.el-input{width:146px}.filters .el-select{width:118px}.filters .task-choice{width:165px}
- .grid-panel :deep(.el-table td.el-table__cell){padding:8px 0}
- .totals{padding-block:16px}
 }
 </style>

@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import KnowledgeTags from '../../KnowledgeTags.vue'
+import TablePagination from '../../TablePagination.vue'
+import { useListTable } from '../../../composables/useListTable'
+import { useTablePage } from '../../../composables/useTablePage'
 import { MagicStick } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { saveKnowledgeDraft, generateKnowledgeGraphDraft, type AiKnowledgeGraphDraft } from '../../../api/knowledge'
@@ -10,6 +14,8 @@ const { nodes, loading, error, refreshKnowledge } = useCourseKnowledge()
 const visible = ref(false)
 const busy = ref(false)
 const draft = ref<AiKnowledgeGraphDraft>()
+const { page, pageSize, visibleRows } = useTablePage(() => draft.value?.nodes ?? [])
+useListTable(page, pageSize, draft)
 const chapterId = ref<number>()
 const failure = ref('')
 
@@ -48,17 +54,28 @@ async function save() {
   </el-tooltip>
   <el-dialog v-model="visible" title="AI 图谱草稿" width="590px" style="margin-block: auto" :show-close="!busy" :close-on-click-modal="false"
     :close-on-press-escape="!busy" align-center>
-    <p v-if="!draft">生成草稿会调用 AI，预览后可选择保存。</p>
+    <p v-if="!draft">生成后可预览，确认后再保存。</p>
     <template v-else>
-      <p>选择暂存章节。逐项确认后，知识点才可使用。</p>
-      <el-select v-model="chapterId" placeholder="请选择所属章节">
+      <p>知识点需逐项确认后才能使用。</p>
+      <el-select v-model="chapterId" placeholder="选择暂存章节">
         <el-option v-for="chapter in teaching.course?.catalogNodes" :key="chapter.id" :label="chapter.title" :value="chapter.id" />
       </el-select>
-      <el-table :data="draft.nodes" max-height="300">
-        <el-table-column label="编码" prop="code" />
-        <el-table-column label="名称" prop="name" />
-        <el-table-column label="难度" prop="difficulty" width="80" />
+      <el-table ref="listTable" class="teacher-table" :data="visibleRows" max-height="300">
+        <el-table-column label="编码" prop="code" width="135" show-overflow-tooltip/>
+        <el-table-column label="知识点名称" prop="name" min-width="150">
+          <template #default="{row}"><KnowledgeTags :items="[row.name]"/></template>
+        </el-table-column>
+        <el-table-column label="难度" prop="difficulty" width="80" align="center">
+          <template #default="{row}">
+            <el-tag v-if="row.difficulty" size="small"
+              :type="row.difficulty==='综合'?'danger':row.difficulty==='进阶'?'warning':row.difficulty==='基础'?'primary':'success'">
+              {{ row.difficulty }}
+            </el-tag>
+            <template v-else>—</template>
+          </template>
+        </el-table-column>
       </el-table>
+      <TablePagination v-model:current-page="page" v-model:page-size="pageSize" :total="draft.nodes.length"/>
     </template>
     <p v-if="failure" role="alert">{{ failure }}</p>
     <template #footer>

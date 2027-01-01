@@ -515,36 +515,44 @@ workflow:
         title: 按卷面题号还原评分并核验教师回复
         desc: ''
         selected: false
-        code: "import json\n\n\ndef restore(result):\n    def rows(name):\n        values = result.get(name)\n       \
-          \ if not isinstance(values, list) or any(not isinstance(v, dict) for v in values):\n            raise ValueError(\"\
-          缺少评分清单\")\n        return values\n\n    def question_id(row):\n        qid = row.get(\"questionId\")\n     \
-          \   if type(qid) is not int or qid <= 0:\n            raise ValueError(\"无效题号\")\n        return qid\n\n   \
-          \ questions = {}\n    for item in rows(\"questions\"):\n        qid = question_id(item)\n        if qid in questions:\n\
-          \            raise ValueError(\"题号重复\")\n        questions[qid] = dict(questionId=qid, comment=item[\"comment\"\
-          ], analysis=item[\"analysis\"],\n                              gradingPoints=[], missingPoints=[], improvements=[],\
-          \ reviewFlags=[])\n    for point in rows(\"gradingPoints\"):\n        question = questions.get(question_id(point))\n\
-          \        if question is None:\n            raise ValueError(\"得分点题号不存在\")\n        question[\"gradingPoints\"\
-          ].append({k: v for k, v in point.items() if k != \"questionId\"})\n    for note in rows(\"notes\"):\n      \
-          \  question = questions.get(question_id(note))\n        kind = note.get(\"kind\")\n        if question is None\
-          \ or kind not in (\"missingPoints\", \"improvements\", \"reviewFlags\"):\n            raise ValueError(\"反馈条目无效\"\
-          )\n        question[kind].append(note[\"text\"])\n    if not questions or any(not q[\"gradingPoints\"] for q\
-          \ in questions.values()):\n        raise ValueError(\"缺少题目或得分点\")\n    return {\"questions\": list(questions.values()),\
-          \ \"overallComment\": result[\"overallComment\"]}\n\n\ndef main(body: str, status: int, mode: str = \"standard\"\
-          , context: str = \"\") -> dict:\n    if status != 200:\n        raise ValueError(\"Gemini HTTP \" + str(status)\
-          \ + \"，本次不重试\")\n    if not body.strip():\n        raise ValueError(\"响应正文为空，请检查 HTTP 节点是否将结果存为附件\")\n    response\
-          \ = json.loads(body)\n    if not isinstance(response, dict) or \"error\" in response:\n        raise ValueError(\"\
-          模型返回错误，未生成评分\")\n    candidates = response.get(\"candidates\", [])\n    if len(candidates) != 1 or candidates[0].get(\"\
-          finishReason\") != \"STOP\":\n        raise ValueError(\"模型未完整返回，未生成评分\")\n    parts = candidates[0].get(\"\
-          content\", {}).get(\"parts\", [])\n    raw = \"\".join(p.get(\"text\", \"\") for p in parts if not p.get(\"\
-          thought\")).strip()\n    if not raw:\n        raise ValueError(\"模型评分为空\")\n    data = json.loads(raw)\n   \
-          \ if not isinstance(data, dict):\n        raise ValueError(\"模型评分结构无效\")\n    restored = restore(data)\n   \
-          \ if mode == \"interactive\":\n        reply = data.get(\"teacherReply\")\n        if not isinstance(reply,\
-          \ str) or not reply.strip() or len(reply.encode(\"utf-16-le\")) > 1600:\n            raise ValueError(\"缺少教师回复或回复超过\
-          \ 800 字\")\n        restored[\"teacherReply\"] = reply.strip()\n        original = json.loads(context)[\"questions\"\
-          ]\n        by_number = {q.get(\"questionNumber\", q[\"questionId\"]): q[\"questionId\"] for q in original}\n\
-          \        if len(by_number) != len(original) or set(by_number) != {q[\"questionId\"] for q in restored[\"questions\"\
-          ]}:\n            raise ValueError(\"卷面题号与实际待批改题目不一致\")\n        for q in restored[\"questions\"]:\n        \
-          \    q[\"questionId\"] = by_number[q[\"questionId\"]]\n    return {\"raw\": json.dumps(restored, ensure_ascii=False)}\n"
+        code: "import json\nfrom decimal import Decimal\n\n\ndef require(ok):\n    if not ok:\n        raise ValueError(\"\
+          结果校验失败\")\n\n\ndef unique(pairs):\n    obj = dict(pairs)\n    require(len(obj) == len(pairs))\n    return obj\n\
+          \n\ndef decode(body):\n    obj = json.loads(body, object_pairs_hook=unique, parse_float=Decimal,\n         \
+          \            parse_constant=lambda _: require(False))\n    require(isinstance(obj, dict))\n    return obj\n\n\
+          \ndef mark(value):\n    require(type(value) in (int, Decimal))\n    if type(value) is int:\n        return value\n\
+          \    # Validate against the original decimal before JSON serialization can\n    # round a fractional cent to\
+          \ an apparently valid mark.\n    number = float(value)\n    require(Decimal(str(number)) == value and value\
+          \ == value.quantize(Decimal(\"0.01\")))\n    return number\n\n\ndef restore(result):\n    def rows(name):\n\
+          \        values = result.get(name)\n        if not isinstance(values, list) or any(not isinstance(v, dict) for\
+          \ v in values):\n            raise ValueError(\"缺少评分清单\")\n        return values\n\n    def question_id(row):\n\
+          \        qid = row.get(\"questionId\")\n        if type(qid) is not int or qid <= 0:\n            raise ValueError(\"\
+          无效题号\")\n        return qid\n\n    questions = {}\n    for item in rows(\"questions\"):\n        qid = question_id(item)\n\
+          \        if qid in questions:\n            raise ValueError(\"题号重复\")\n        questions[qid] = dict(questionId=qid,\
+          \ comment=item[\"comment\"], analysis=item[\"analysis\"],\n                              gradingPoints=[], missingPoints=[],\
+          \ improvements=[], reviewFlags=[])\n    for point in rows(\"gradingPoints\"):\n        question = questions.get(question_id(point))\n\
+          \        if question is None:\n            raise ValueError(\"得分点题号不存在\")\n        full, score = mark(point.get(\"\
+          maxScore\")), mark(point.get(\"score\"))\n        require(full > 0 and 0 <= score <= full)\n        detail =\
+          \ {k: v for k, v in point.items() if k != \"questionId\"}\n        detail.update(maxScore=full, score=score)\n\
+          \        question[\"gradingPoints\"].append(detail)\n    for note in rows(\"notes\"):\n        question = questions.get(question_id(note))\n\
+          \        kind = note.get(\"kind\")\n        if question is None or kind not in (\"missingPoints\", \"improvements\"\
+          , \"reviewFlags\"):\n            raise ValueError(\"反馈条目无效\")\n        question[kind].append(note[\"text\"])\n\
+          \    if not questions or any(not q[\"gradingPoints\"] for q in questions.values()):\n        raise ValueError(\"\
+          缺少题目或得分点\")\n    return {\"questions\": list(questions.values()), \"overallComment\": result[\"overallComment\"\
+          ]}\n\n\ndef main(body: str, status: int, mode: str = \"standard\", context: str = \"\") -> dict:\n    if status\
+          \ != 200:\n        raise ValueError(\"Gemini HTTP \" + str(status) + \"，本次不重试\")\n    if not body.strip():\n\
+          \        raise ValueError(\"响应正文为空，请检查 HTTP 节点是否将结果存为附件\")\n    response = decode(body)\n    if \"error\" in\
+          \ response:\n        raise ValueError(\"模型返回错误，未生成评分\")\n    candidates = response.get(\"candidates\", [])\n\
+          \    if len(candidates) != 1 or candidates[0].get(\"finishReason\") != \"STOP\":\n        raise ValueError(\"\
+          模型未完整返回，未生成评分\")\n    parts = candidates[0].get(\"content\", {}).get(\"parts\", [])\n    raw = \"\".join(p.get(\"\
+          text\", \"\") for p in parts if not p.get(\"thought\")).strip()\n    if not raw:\n        raise ValueError(\"\
+          模型评分为空\")\n    data = decode(raw)\n    restored = restore(data)\n    if mode == \"interactive\":\n        reply\
+          \ = data.get(\"teacherReply\")\n        if not isinstance(reply, str) or not reply.strip() or len(reply.encode(\"\
+          utf-16-le\")) > 1600:\n            raise ValueError(\"缺少教师回复或回复超过 800 字\")\n        restored[\"teacherReply\"\
+          ] = reply.strip()\n        original = json.loads(context)[\"questions\"]\n        by_number = {q.get(\"questionNumber\"\
+          , q[\"questionId\"]): q[\"questionId\"] for q in original}\n        if len(by_number) != len(original) or set(by_number)\
+          \ != {q[\"questionId\"] for q in restored[\"questions\"]}:\n            raise ValueError(\"卷面题号与实际待批改题目不一致\"\
+          )\n        for q in restored[\"questions\"]:\n            q[\"questionId\"] = by_number[q[\"questionId\"]]\n\
+          \    return {\"raw\": json.dumps(restored, ensure_ascii=False)}\n"
         code_language: python3
         outputs:
           raw:

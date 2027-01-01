@@ -3,7 +3,7 @@ import { useListTable } from '../../composables/useListTable'
 import { computed, inject, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { CopyDocument, Download, Plus, Search, Upload } from '@element-plus/icons-vue'
-import zhCn from 'element-plus/es/locale/lang/zh-cn'
+import TablePagination from '../../components/TablePagination.vue'
 import type { UploadUserFile } from 'element-plus'
 import {
   archiveClass, createClass, deleteClass, removeClassStudent, updateClass, type TeachingClass,
@@ -133,6 +133,7 @@ function remove(items: TeachingClass[]) {
 
 const members = ref<TeacherStudent[]>([])
 const memberPage = ref(1)
+const memberSize = ref(10)
 const memberKeyword = ref('')
 const memberLoading = ref(false)
 const memberError = ref(false)
@@ -291,9 +292,8 @@ useListTable(rows)
           <el-button @click="refresh">刷新</el-button>
         </div>
         <el-button v-if="selected.length" type="danger" plain :disabled="busy" @click="remove([...selected])">删除所选（{{ selected.length }}）</el-button>
-        <span v-else>共 {{ filtered.length }} 个教学班</span>
       </div>
-      <el-table ref="listTable" class="list-table" height="100%" scrollbar-always-on v-loading="busy" :data="rows" row-key="id" empty-text="当前范围暂无教学班" @selection-change="selected = $event">
+      <el-table ref="listTable" class="teacher-table list-table" height="100%" scrollbar-always-on v-loading="busy" :data="rows" row-key="id" empty-text="当前范围暂无教学班" @selection-change="selected = $event">
         <el-table-column type="selection" width="42" />
         <el-table-column label="教学班" prop="className" min-width="165" show-overflow-tooltip />
         <el-table-column label="学期" prop="semester" min-width="140" show-overflow-tooltip />
@@ -304,23 +304,20 @@ useListTable(rows)
             <el-button v-if="row.inviteCode" link :icon="CopyDocument" aria-label="复制邀请码" title="复制邀请码" @click="copyInvite(row)" />
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="90">
-          <template #default="{row}"><el-tag :type="row.status === 'OPEN' ? 'success' : 'info'">{{ statuses[row.status] ?? row.status }}</el-tag></template>
+        <el-table-column label="状态" align="center" width="90">
+          <template #default="{row}"><el-tag size="small" :type="row.status === 'OPEN' ? 'success' : 'info'">{{ statuses[row.status] ?? row.status }}</el-tag></template>
         </el-table-column>
-        <el-table-column label="操作" width="288" fixed="right">
+        <el-table-column label="操作" align="center" width="310" fixed="right">
           <template #default="{row}">
-            <el-button link type="primary" @click="openDetails(row)">详情</el-button>
-            <el-button link type="primary" @click="openForm(row)">编辑</el-button>
-            <el-button link type="primary" :disabled="row.status !== 'OPEN'" @click="addingTo = row">添加学生</el-button>
-            <el-button link type="primary" :disabled="row.status === 'ARCHIVED'" @click="archive(row)">归档</el-button>
-            <el-button link type="danger" @click="remove([row])">删除</el-button>
+            <el-button plain size="small" type="primary" @click="openDetails(row)">详情</el-button>
+            <el-button plain size="small" type="primary" @click="openForm(row)">编辑</el-button>
+            <el-button plain size="small" type="primary" :disabled="row.status !== 'OPEN'" @click="addingTo = row">添加学生</el-button>
+            <el-button plain size="small" type="primary" :disabled="row.status === 'ARCHIVED'" @click="archive(row)">归档</el-button>
+            <el-button plain size="small" type="danger" @click="remove([row])">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
-      <el-config-provider :locale="zhCn">
-        <el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="filtered.length"
-          layout="sizes, prev, pager, next, jumper" :page-sizes="[10,20,50]" background />
-      </el-config-provider>
+      <TablePagination v-model:current-page="page" v-model:page-size="pageSize" :total="filtered.length" unit="个教学班"/>
     </section>
 
     <el-dialog v-model="editing" :title="editId ? '编辑教学班' : '新建教学班'" width="480px" :close-on-click-modal="false">
@@ -345,10 +342,9 @@ useListTable(rows)
     </el-dialog>
 
     <el-dialog v-model="importing" title="批量导入教学班" width="510px" :close-on-click-modal="false">
-      <p>每行填班名和学期，使用 Excel XML 模板或 UTF-8 CSV。</p>
       <el-button :icon="Download" link type="primary" @click="downloadTextFile(buildExcelXml(columns, []), '教学班模板.xls', excelType)">下载导入模板</el-button>
       <el-upload v-model:file-list="files" drag :limit="1" accept=".csv,.xls,.xml" :auto-upload="false" :disabled="busy">
-        拖拽文件到此处，或点击选择文件
+        点击或拖入 Excel XML 或 UTF-8 CSV 文件
       </el-upload>
       <template #footer>
         <el-button :disabled="busy" @click="importing = false">取消</el-button>
@@ -374,16 +370,16 @@ useListTable(rows)
           </div>
         </div>
         <el-button v-if="memberError" @click="loadMembers">名单加载失败，点击重试</el-button>
-        <el-table v-else v-loading="memberLoading" :data="memberRows.slice((memberPage - 1) * 8, memberPage * 8)" max-height="320" empty-text="暂无符合条件的学生">
+        <el-table class="teacher-table" v-else v-loading="memberLoading" :key="memberPage+'-'+memberSize" :data="memberRows.slice((memberPage - 1) * memberSize, memberPage * memberSize)" max-height="320" empty-text="暂无符合条件的学生">
           <el-table-column prop="name" label="姓名" min-width="100"/>
           <el-table-column prop="studentNo" label="学号" min-width="130"/>
           <el-table-column prop="major" label="专业" min-width="125" show-overflow-tooltip/>
           <el-table-column prop="email" label="邮箱" min-width="165" show-overflow-tooltip/>
-          <el-table-column v-if="detail.status === 'OPEN'" label="操作" width="72">
-            <template #default="{row}"><el-button type="danger" link @click="removeStudent(row)">移出</el-button></template>
+          <el-table-column v-if="detail.status === 'OPEN'" label="操作" align="center" width="82">
+            <template #default="{row}"><el-button type="danger" size="small" plain @click="removeStudent(row)">移出</el-button></template>
           </el-table-column>
         </el-table>
-        <el-pagination v-model:current-page="memberPage" :total="memberRows.length" :page-size="8" hide-on-single-page layout="prev, pager, next" />
+        <TablePagination v-model:current-page="memberPage" v-model:page-size="memberSize" :total="memberRows.length" unit="人"/>
       </template>
     </el-dialog>
 
@@ -397,6 +393,5 @@ useListTable(rows)
 .member-head { margin: 22px 0 12px; }
 .date-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .date-fields :deep(.el-date-editor) { width: 100%; }
-.el-pagination { margin-top: 18px; justify-content: flex-end; }
 .el-upload { margin-top: 16px; }
 </style>

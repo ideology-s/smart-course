@@ -6,6 +6,7 @@ import com.smartcourse.backend.entity.ExamPaper;
 import com.smartcourse.backend.entity.ExamPaperQuestion;
 import com.smartcourse.backend.entity.Question;
 import com.smartcourse.backend.service.KnowledgeBindingService;
+import com.smartcourse.backend.service.KnowledgeMasteryService;
 import com.smartcourse.backend.service.PaperSelection;
 import com.smartcourse.backend.service.PaperGenerationService;
 import com.smartcourse.backend.service.PaperEditingService;
@@ -41,6 +42,7 @@ public class ExamPaperController {
     @Autowired private PaperEditingService editor;
     @Autowired private PaperGenerationService generation;
     @Autowired private KnowledgeBindingService bindings;
+    @Autowired private KnowledgeMasteryService mastery;
     @Autowired private PaperKnowledgeService paperKnowledge;
     @Autowired private com.smartcourse.backend.service.ClassAccess access;
     @Autowired private com.smartcourse.backend.service.PythonCourseService course;
@@ -233,6 +235,11 @@ public class ExamPaperController {
     @PostMapping("/papers/generation")
     public ApiResponse<PaperSelection.Result> generate(@RequestBody Map<String,Object> body) {
         return ApiResponse.success(generation.generate(PaperEditingService.parseRules(body)));
+    }
+
+    @GetMapping("/papers/ai-weaknesses")
+    public ApiResponse<KnowledgeMasteryService.WeaknessAnalysis> aiWeaknesses(@RequestParam Long classId) {
+        return ApiResponse.success(mastery.paperWeaknesses(classId));
     }
 
     @PostMapping("/papers/ai-generate")

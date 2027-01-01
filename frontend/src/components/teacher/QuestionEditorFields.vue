@@ -2,7 +2,7 @@
 import { computed, inject } from 'vue'
 import QuestionStem from '../shared/QuestionStem.vue'
 import KnowledgeTagInput from './KnowledgeTagInput.vue'
-import { teaching } from '../../stores/teaching'
+import ChapterSelect from './ChapterSelect.vue'
 
 import type { QuestionType } from './questionData'
 import type { Difficulty } from '../../api/paperRules'
@@ -49,14 +49,11 @@ const removeChoiceOption = (index: number) => {
   answerChoices.value = []
 }
 
-const setSingleAnswer = (letter: string) => {
-  answerChoices.value = [letter]
-}
-
-const toggleMultipleAnswer = (letter: string) => {
-  answerChoices.value = answerChoices.value.includes(letter)
-    ? answerChoices.value.filter((item) => item !== letter)
-    : [...answerChoices.value, letter].sort()
+function toggleChoice(index:number, checked:boolean) {
+  const letter = getOptionLetter(index)
+  answerChoices.value = checked
+    ? [...answerChoices.value, letter].sort()
+    : answerChoices.value.filter(item => item !== letter)
 }
 
 const addFillAnswer = () => {
@@ -68,64 +65,48 @@ const removeFillAnswer = (index: number) => {
   fillAnswers.value.splice(index, 1)
 }
 
-const answerSummary = computed(() => {
-  if (props.type === 'single') return answerChoices.value[0] || '待设置'
-  if (props.type === 'multiple') return answerChoices.value.join('') || '待设置'
-  return ''
-})
 </script>
 
 <template>
   <div class="shared-question-editor">
     <div class="question-scope">
       <el-form-item label="题目所属章节">
-        <el-select v-model="chapter" filterable :clearable="!existingChapter" placeholder="整门课程">
-          <el-option v-for="node in teaching.course?.catalogNodes" :key="node.id" :label="node.title" :value="node.id" />
-        </el-select>
+        <ChapterSelect v-model="chapter" :clearable="!existingChapter" placeholder="整门课程" aria-label="题目所属章节"/>
       </el-form-item>
-      <el-form-item label="关联知识点" required>
-        <KnowledgeTagInput v-model="knowledgeNodeIds" :chapter-id="chapter" />
-      </el-form-item>
-    </div>
-    <div class="question-meta-grid">
-      <el-form-item label="题目难度">
-        <el-select v-model="difficulty">
-          <el-option label="简单" value="EASY" />
-          <el-option label="中等" value="MEDIUM" />
-          <el-option label="困难" value="HARD" />
-        </el-select>
+      <el-form-item label="难度">
+        <el-radio-group v-model="difficulty">
+          <el-radio value="EASY">简单</el-radio>
+          <el-radio value="MEDIUM">中等</el-radio>
+          <el-radio value="HARD">困难</el-radio>
+        </el-radio-group>
       </el-form-item>
       <el-form-item label="题目分值">
         <el-input-number v-model="score" :min=".01" :max="9999.99" :precision="2" controls-position="right" />
       </el-form-item>
     </div>
 
+    <el-form-item label="关联知识点" required>
+      <KnowledgeTagInput v-model="knowledgeNodeIds" :chapter-id="chapter" follow-chapter/>
+    </el-form-item>
     <el-form-item label="题目内容" required>
       <el-input v-model="stem" class="code-entry" type="textarea" :autosize="{ minRows: 3, maxRows: 10 }"
-        placeholder="请输入题目内容。可直接粘贴多行 Python，使用 ~~~ 包围独立代码段。" />
+        placeholder="独立代码段用 ~~~ 包围" />
       <details class="stem-preview"><summary>预览题干</summary><QuestionStem :stem="stem" /></details>
     </el-form-item>
 
     <el-form-item v-if="isChoiceQuestion" label="选项与正确答案" required>
       <div class="choice-editor-list">
         <div v-for="(_, index) in options" :key="index" class="choice-editor-row">
-          <button
-            type="button"
-            class="choice-letter"
-            :class="{ active: answerChoices.includes(getOptionLetter(index)) }"
-            @click="type === 'single' ? setSingleAnswer(getOptionLetter(index)) : toggleMultipleAnswer(getOptionLetter(index))"
-          >
+          <el-radio v-if="type==='single'" name="correct-choice" :value="getOptionLetter(index)"
+            :model-value="answerChoices[0]" @update:model-value="answerChoices=[getOptionLetter(index)]">
             {{ getOptionLetter(index) }}
-          </button>
-          <el-input v-model="options[index]" :placeholder="`请输入选项 ${getOptionLetter(index)} 内容`" />
+          </el-radio>
+          <el-checkbox v-else :model-value="answerChoices.includes(getOptionLetter(index))"
+            @change="toggleChoice(index,!!$event)">{{ getOptionLetter(index) }}</el-checkbox>
+          <el-input v-model="options[index]" :aria-label="`选项 ${getOptionLetter(index)} 内容`" />
           <el-button text type="danger" @click="removeChoiceOption(index)">删除</el-button>
         </div>
-        <el-button text type="primary" @click="addChoiceOption">+ 添加选项</el-button>
-        <div class="answer-summary">
-          <span>正确答案</span>
-          <strong>{{ answerSummary }}</strong>
-          <em>{{ type === 'single' ? '点击字母选择答案' : '点击字母，可多选' }}</em>
-        </div>
+        <el-button v-if="options.length < choiceLetters.length" link type="primary" @click="addChoiceOption">添加选项</el-button>
       </div>
     </el-form-item>
 
@@ -143,7 +124,7 @@ const answerSummary = computed(() => {
           <el-button v-if="fillAnswers.length > 1" text type="danger" @click="removeFillAnswer(index)">删空</el-button>
         </div>
         <el-button link type="primary" @click="addFillAnswer">+ 添加一空</el-button>
-        <small>共 {{ fillAnswers.length }} 空，按顺序判分，区分大小写和内部空格。</small>
+        <small>按顺序判分，区分大小写和内部空格。</small>
       </div>
     </el-form-item>
 
@@ -155,7 +136,7 @@ const answerSummary = computed(() => {
     </el-form-item>
 
     <el-form-item v-else label="参考答案" required>
-      <el-input v-model="shortAnswer" type="textarea" :rows="3" placeholder="请输入参考答案或评分要点" />
+      <el-input v-model="shortAnswer" type="textarea" :rows="3" placeholder="参考答案或评分要点" />
     </el-form-item>
 
     <div v-if="type === 'coding'" class="question-meta-grid">
@@ -163,7 +144,7 @@ const answerSummary = computed(() => {
       <el-form-item label="测试用例（可选）"><el-input v-model="testCases" type="textarea" placeholder="JSON 格式，提交后由教师评分" /></el-form-item>
     </div>
     <el-form-item :label="type === 'short' ? '答案解析或评分要点' : '答案解析'" :required="type === 'short'">
-      <el-input v-model="analysis" type="textarea" :rows="3" placeholder="请输入答案解析" />
+      <el-input v-model="analysis" type="textarea" :rows="3" />
     </el-form-item>
   </div>
 </template>
@@ -172,19 +153,16 @@ const answerSummary = computed(() => {
 .shared-question-editor {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 15px;
 }
 
 .shared-question-editor :deep(.el-form-item) {
   margin-bottom: 0;
 }
 
-.shared-question-editor :deep(.el-form-item__label) {
-  color: #42526e;
-  font-weight: 700;
-}
-
-.question-scope { display: grid; grid-template-columns: 1fr 2fr; gap: 18px; }
+.question-scope { display:grid; grid-template-columns:minmax(0,1fr) 245px 154px; gap:24px; }
+.question-scope .el-radio { margin-right:20px; }
+.question-scope .el-radio:last-child { margin-right:0; }
 .question-scope > * { min-width: 0; }
 .question-meta-grid {
   display: grid;
@@ -207,7 +185,7 @@ const answerSummary = computed(() => {
   display: flex;
   width: 100%;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
 }
 
 .choice-editor-row,
@@ -227,37 +205,11 @@ const answerSummary = computed(() => {
   font-weight: 700;
 }
 
-.choice-letter {
-  width: 38px;
-  height: 38px;
-  border: 1px solid #dce4f0;
-  border-radius: 50%;
-  background: #ffffff;
-  color: #42526e;
-  font-weight: 700;
-  cursor: pointer;
-}
+.choice-editor-row .el-radio { margin:0; }
+.choice-editor-list > .el-button { align-self:flex-start; margin-left:52px; }
+.question-scope .el-input-number { width:100%; }
 
-.choice-letter.active {
-  border-color: var(--el-color-primary);
-  background: var(--el-color-primary);
-  color: #ffffff;
-}
-
-.answer-summary {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
-  border-radius: 7px;
-  background: #f8fafc;
-}
-
-.answer-summary span { color: #64748b; font-weight: 700; }
-.answer-summary strong { color: var(--el-color-primary-dark-2); font-size: 16px; }
-.answer-summary em { color: #94a3b8; font-size: 12px; font-style: normal; }
-
-@media (max-width: 720px) {
+@media (max-width: 755px) {
   .question-scope, .question-meta-grid { grid-template-columns: 1fr; }
 }
 </style>

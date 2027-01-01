@@ -2,7 +2,7 @@
 import { useListTable } from '../../composables/useListTable'
 import { computed, inject, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import zhCn from 'element-plus/es/locale/lang/zh-cn'
+import TablePagination from '../../components/TablePagination.vue'
 import type { UploadFile, UploadUserFile } from 'element-plus'
 import {
   downloadTeacherStudentImportTemplate,
@@ -381,7 +381,7 @@ onMounted(fetchStudents)
 
       <el-table
         ref="listTable" height="100%" scrollbar-always-on
-        class="list-table student-table"
+        class="teacher-table list-table student-table"
         :data="pagedStudents"
         v-loading="isLoading"
         :row-key="enrollmentKey"
@@ -391,7 +391,7 @@ onMounted(fetchStudents)
         <el-table-column type="selection" width="54" align="center" />
         <el-table-column prop="name" label="姓名" min-width="120" />
         <el-table-column prop="studentNo" label="学号" min-width="140" />
-        <el-table-column label="教学班 · 学期" min-width="200" show-overflow-tooltip>
+        <el-table-column label="教学班 / 学期" min-width="200" show-overflow-tooltip>
           <template #default="{ row }">{{ classLabel(row.classId) }}</template>
         </el-table-column>
         <el-table-column prop="major" label="专业" min-width="125" show-overflow-tooltip />
@@ -411,26 +411,15 @@ onMounted(fetchStudents)
         </el-table-column>
       </el-table>
 
-      <div class="list-footer student-pagination">
-        <span class="total-text">{{ new Set(filteredStudents.map(row => row.id)).size }} 名学生 · {{ filteredStudents.length }} 条选课记录</span>
-        <el-config-provider :locale="zhCn">
-          <el-pagination
-            v-model:current-page="currentPage"
-            v-model:page-size="pageSize"
-            background
-            :pager-count="5"
-            layout="sizes, prev, pager, next, jumper"
-            :total="filteredStudents.length"
-            :page-sizes="[5, 10, 20, 50]"
-          />
-        </el-config-provider>
-      </div>
+      <TablePagination class="list-footer student-pagination" v-model:current-page="currentPage" v-model:page-size="pageSize" :total="filteredStudents.length">
+        <template #total>{{ new Set(filteredStudents.map(row => row.id)).size }} 名学生，共 {{ filteredStudents.length }} 条选课记录</template>
+      </TablePagination>
     </section>
 
     <el-dialog v-model="credentialsVisible" title="新账号初始密码" width="580px"
       :close-on-click-modal="false" :close-on-press-escape="false" destroy-on-close @closed="importCredentials = []">
       <p>初始密码仅显示一次，请单独发给学生本人并提醒登录后改密。</p>
-      <el-table :data="importCredentials" max-height="360">
+      <el-table class="teacher-table" :data="importCredentials" max-height="360">
         <el-table-column prop="studentNo" label="学号" width="175" />
         <el-table-column prop="initialPassword" label="初始密码" />
       </el-table>
@@ -439,8 +428,7 @@ onMounted(fetchStudents)
     <el-dialog v-model="studentImportDialogVisible" title="批量导入学生" width="680px" class="student-detail-dialog">
       <div class="excel-import-panel">
         <div class="import-panel-heading">
-            <p>请按 CSV 模板填写，保留表头。</p>
-          <el-button :icon="Download" @click="downloadStudentImportTemplate">下载导入模板</el-button>
+          <el-button :icon="Download" title="填写时请保留表头" @click="downloadStudentImportTemplate">下载 CSV 模板</el-button>
         </div>
         <el-select v-model="importClassId" filterable clearable placeholder="选择教学班，留空则按 CSV 班名匹配">
           <el-option v-for="item in addClassOptions" :key="item.id" :value="item.id" :label="classLabel(item.id)" />
@@ -454,7 +442,7 @@ onMounted(fetchStudents)
           accept=".csv"
         >
           <el-icon class="upload-icon"><Upload /></el-icon>
-          <div class="el-upload__text">拖放或点击选择 CSV 文件，选定后立即导入</div>
+          <div class="el-upload__text">选择 CSV 文件后立即导入</div>
         </el-upload>
       </div>
       <template #footer>
@@ -543,7 +531,7 @@ onMounted(fetchStudents)
           </div>
         </div>
 
-        <el-table
+        <el-table class="teacher-table"
           :data="filteredAddStudents"
           v-loading="addStudentLoading"
           row-key="id"
@@ -580,8 +568,7 @@ onMounted(fetchStudents)
   .student-search { grid-column: 1 / -1; }
 }
 
-.dialog-actions :deep(.el-button--primary),
-.student-pagination :deep(.el-pagination.is-background .el-pager li.is-active) {
+.dialog-actions :deep(.el-button--primary) {
   --el-button-bg-color: var(--el-color-primary);
   --el-button-border-color: var(--el-color-primary);
   --el-button-hover-bg-color: var(--el-color-primary-dark-2);
@@ -595,18 +582,7 @@ onMounted(fetchStudents)
 }
 
 .import-panel-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
   margin-bottom: 16px;
-}
-
-.excel-import-panel p {
-  margin: 0;
-  color: #64748b;
-  font-size: 14px;
-  line-height: 1.7;
 }
 
 .excel-import-panel :deep(.el-upload-dragger) {
@@ -618,28 +594,6 @@ onMounted(fetchStudents)
   margin-bottom: 8px;
   color: var(--el-color-primary);
   font-size: 32px;
-}
-.student-table :deep(.el-table__row) {
-  height: 64px;
-}
-
-.student-table :deep(.el-table__cell) {
-  color: #20363e;
-  border-color: #edf1f7;
-}
-
-.table-actions {
-  display: flex;
-  justify-content: center;
-  gap: 8px;
-}
-
-.table-actions :deep(.el-button) {
-  min-width: 52px;
-  height: 32px;
-  margin-left: 0;
-  border-radius: 5px;
-  font-weight: 700;
 }
 
 .detail-dialog-content {

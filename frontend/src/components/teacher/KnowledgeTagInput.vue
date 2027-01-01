@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import ChapterSelect from './ChapterSelect.vue'
 import { teaching } from '../../stores/teaching'
 import { chapterTitle, useCourseKnowledge } from '../../stores/knowledgeHub'
 
@@ -7,15 +8,17 @@ const props = defineProps<{
   chapterId?: number | null
   disabled?: boolean
   compact?: boolean
+  hideCount?: boolean
+  followChapter?: boolean
   activeOnly?: boolean
   placeholder?: string
   // Catalog moves require a separate confirmation and a single target node.
   moveTo?: number
 }>()
 const selected = defineModel<number[]>({ required: true })
+const showCount = computed(() => !props.followChapter && !props.hideCount && selected.value.length > 0)
 const emit = defineEmits<{ created: [id: number] }>()
 const { nodes, confirmed, knowledgeNames, loading, error, refreshKnowledge, addKnowledge } = useCourseKnowledge()
-const chapters = computed(() => teaching.course?.catalogNodes ?? [])
 const chapter = ref<number>()
 watch(() => props.chapterId, id => { chapter.value = id ?? undefined }, { immediate: true })
 
@@ -72,10 +75,8 @@ async function create() {
       <el-button link type="primary" @click="refreshKnowledge">重新加载</el-button>
     </div>
     <div class="picker-row">
-      <el-select v-if="!compact && !disabled" v-model="chapter" clearable filterable placeholder="全部章节"
-        class="picker-chapter" aria-label="按章节筛选知识点">
-        <el-option v-for="c in chapters" :key="c.id" :value="c.id" :label="c.title" />
-      </el-select>
+      <ChapterSelect v-if="!compact && !disabled && !followChapter" v-model="chapter" clearable placeholder="全部章节"
+        class="picker-chapter" aria-label="按章节筛选知识点"/>
       <el-select :model-value="selected" multiple filterable clearable :multiple-limit="moveTo ? 1 : 0"
         :loading="loading" :disabled="disabled || !!error" :filter-method="filter" :reserve-keyword="false"
         :collapse-tags="compact" collapse-tags-tooltip :max-collapse-tags="1" aria-label="知识点"
@@ -90,17 +91,17 @@ async function create() {
         <template v-if="!choices.length && retained.length && !loading" #footer>暂无匹配的知识点</template>
       </el-select>
     </div>
-    <div v-if="!compact && !disabled" class="picker-meta">
-      <span>已选 {{ selected.length }} 个{{ chapter ? ' · 清除章节可跨章选择' : '' }}</span>
-      <el-button v-if="teaching.course?.canEdit" link type="primary" :disabled="loading || !!error" @click="openCreate">＋新增知识点</el-button>
+    <div v-if="!compact && !disabled && (teaching.course?.canEdit || (followChapter && chapterId) || showCount)" class="picker-meta">
+      <el-checkbox v-if="followChapter && chapterId" :model-value="!!chapter" size="small"
+        @change="chapter=$event ? chapterId ?? undefined : undefined">仅显示本章知识点</el-checkbox>
+      <span v-else-if="showCount">已选 {{ selected.length }} 个</span>
+      <el-button v-if="teaching.course?.canEdit" link type="primary" :disabled="loading || !!error" @click="openCreate">新增知识点</el-button>
     </div>
     <el-dialog v-if="dialog" v-model="dialog" title="新增知识点" append-to-body width="min(480px, 94vw)" :close-on-click-modal="false">
       <el-form label-position="top" @submit.prevent>
         <el-form-item label="知识点名称" required><el-input v-model="form.nodeName" maxlength="100" /></el-form-item>
         <el-form-item label="所属章节" required>
-          <el-select v-model="form.catalogNodeId" :disabled="!!moveTo" filterable>
-            <el-option v-for="c in chapters" :key="c.id" :value="c.id" :label="c.title" />
-          </el-select>
+          <ChapterSelect v-model="form.catalogNodeId" :disabled="!!moveTo" placeholder="请选择章节"/>
         </el-form-item>
         <el-form-item label="难度">
           <el-radio-group v-model="form.difficulty">
@@ -109,7 +110,7 @@ async function create() {
         </el-form-item>
         <el-form-item label="说明"><el-input v-model="form.description" type="textarea" maxlength="500" /></el-form-item>
       </el-form>
-      <small>提交后立即加入课程公共图谱，编码由系统分配。</small>
+      <small>提交后立即加入课程公共图谱。</small>
       <div v-if="failure" role="alert" class="retry">{{ failure }}</div>
       <template #footer>
         <el-button @click="dialog = false">取消</el-button>
@@ -126,6 +127,7 @@ async function create() {
 .picker-row > .el-select { flex: 2 1 180px; min-width: 0; width: auto; }
 .picker-row > .picker-chapter { flex: 1 1 140px; }
 .picker-meta { justify-content: space-between; font-size: 12px; color: #607385; margin-top: 5px; }
+.picker-meta .el-button { margin-left: auto; }
 .retry { font-size: 13px; color: #984229; margin-bottom: 4px; }
 .option-info { margin-left: 12px; color: #607385; font-weight: 400; }
 .picker-empty { text-align: center; padding: 12px; color: #607385; font-size: 13px; }
@@ -136,6 +138,4 @@ async function create() {
   color: var(--el-tag-text-color);
   font-weight: 500;
 }
-.knowledge-picker :deep(.el-select__input:focus-visible) { outline: none; }
-.knowledge-picker :deep(.el-select__wrapper.is-focused) { outline: 2px solid var(--el-color-primary); outline-offset: -1px; }
 </style>

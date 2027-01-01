@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import TablePagination from '../../components/TablePagination.vue'
+import { useListTable } from '../../composables/useListTable'
 import { computed, inject, reactive, ref, watch } from 'vue'
 import { Download, Search } from '@element-plus/icons-vue'
 import type { UploadUserFile } from 'element-plus'
@@ -25,7 +27,7 @@ const keyword = ref('')
 const college = ref('')
 const major = ref('')
 const page = ref(1)
-const size = 6
+const size = ref(10)
 const isClassTab = computed(() => tab.value === 'classes')
 const data = computed(() => isClassTab.value ? classes.value : students.value)
 const colleges = computed(() => [...new Set(data.value.map(item => item.college).filter(Boolean))])
@@ -38,7 +40,8 @@ const matched = computed(() => data.value.filter(item =>
     .some(value => value?.toLowerCase().includes(keyword.value.trim().toLowerCase()))))
 const selectedCount = computed(() => isClassTab.value ? chosenClasses.value.length : chosenStudents.value.length)
 watch(college, () => { major.value = '' })
-watch([keyword, college, major], () => { page.value = 1 })
+watch([tab, keyword, college, major], () => { page.value = 1 })
+useListTable(page, size, matched)
 let request = 0
 async function loadLibrary() {
   const current = ++request
@@ -151,7 +154,7 @@ async function submit() {
         </el-select>
       </div>
       <el-button v-if="failed" @click="loadLibrary">数据加载失败，点击重试</el-button>
-      <el-table v-else :key="tab" v-loading="loading || saving" :data="matched.slice((page - 1) * size, page * size)"
+      <el-table class="teacher-table" v-else ref="listTable" :key="tab" v-loading="loading || saving" :data="matched.slice((page - 1) * size, page * size)"
         row-key="id" max-height="306" empty-text="没有符合条件的记录" @selection-change="onSelect">
         <el-table-column type="selection" reserve-selection width="46" />
         <el-table-column v-if="!isClassTab" label="姓名" prop="name" min-width="100"/>
@@ -162,10 +165,9 @@ async function submit() {
         <el-table-column v-if="isClassTab" label="年级" prop="grade" width="90"/>
         <el-table-column v-if="isClassTab" label="人数" prop="studentCount" width="70"/>
       </el-table>
-      <div class="sc-head library-foot">
-        <span>已选 {{ selectedCount }} {{ isClassTab ? '个行政班' : '名学生' }}</span>
-        <el-pagination v-model:current-page="page" :page-size="size" :total="matched.length" layout="prev, pager, next"/>
-      </div>
+      <TablePagination v-model:current-page="page" v-model:page-size="size" :total="matched.length">
+        <template #total>共 {{ matched.length }} 条，已选 {{ selectedCount }} {{ isClassTab ? '个行政班' : '名学生' }}</template>
+      </TablePagination>
     </template>
     <el-form v-else-if="tab === 'manual'" label-position="top" class="member-form" @submit.prevent="submit">
       <el-form-item label="姓名" required><el-input v-model="form.name" /></el-form-item>
@@ -177,11 +179,11 @@ async function submit() {
     </el-form>
     <template v-else>
       <div class="sc-head library-tools">
-        <span>上传 UTF-8 CSV。班级列可留空或填本班名称。</span>
+        <span>班级列可留空或填本班名称</span>
         <el-button type="primary" link :icon="Download" @click="template">下载模板</el-button>
       </div>
       <el-upload v-model:file-list="files" :auto-upload="false" :limit="1" accept=".csv" drag :disabled="saving">
-        拖拽或选择学生 CSV 文件
+        点击或拖入 UTF-8 CSV 文件
       </el-upload>
     </template>
     <template #footer>
@@ -194,6 +196,5 @@ async function submit() {
 <style scoped>
 .target { padding: 12px 14px; background: #eff8f6; color: #255d59; border-radius: 6px; }
 .library-tools { margin-bottom: 14px; }
-.library-foot { margin-top: 12px; }
 .member-form { display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px; }
 </style>

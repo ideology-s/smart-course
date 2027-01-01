@@ -145,6 +145,11 @@ button {
   font-variant-numeric:tabular-nums;
 }
 :focus-visible {outline:2px solid #077466;outline-offset:3px}
+/* Element Plus draws focus on the whole control, including its prefix and arrow. */
+.el-select__input:focus-visible,
+.el-input__inner:focus-visible,
+.el-textarea__inner:focus-visible { outline: none; }
+.el-select .el-select__wrapper.is-focused { box-shadow: 0 0 0 1px #647a90 inset; }
 ::selection{background:#bce7df;color:#103a36}
 .sc-page {display:grid; gap:18px; min-width:0; color:#20363e; align-content:start}
 .sc-page>*{min-width:0}
@@ -155,6 +160,23 @@ button {
 .sc-tools .el-button+.el-button{margin-left:0}
 .sc-panel{background:white;border:1px solid #e0e8e9;border-radius:10px;padding:22px;min-width:0}
 .sc-panel .sc-head{margin-bottom:16px}
+.analysis-block, .analysis-records, .analysis-metrics > * {
+  min-width: 0;
+  border: 1px solid #dfe7f0;
+  border-radius: 8px;
+  background: #fff;
+}
+.analysis-block, .analysis-metrics > * { padding: 16px; }
+.analysis-records { overflow: hidden; }
+.analysis-metrics {
+  display: grid;
+  grid-template-columns: repeat(var(--metric-columns, 2), minmax(0, 1fr));
+  gap: 16px;
+}
+@media (max-width: 1280px), (max-height: 800px) {
+  .analysis-block, .analysis-metrics > * { padding: 12px; }
+  .analysis-metrics { gap: 12px; }
+}
 .sc-secondary{display:block;color:#62767f;font-size:12px}
 .sc-page .el-table,.workspace-body .el-table {--el-table-header-bg-color:#f3f7f7;--el-table-header-text-color:#435b61;--el-table-border-color:#e8eeee;--el-table-row-hover-bg-color:#f3faf8}
 .sc-page .el-pagination{margin-top:18px;justify-content:flex-end}
@@ -187,7 +209,51 @@ button {
   contain: size;
 }
 .list-page .list-table .el-scrollbar__wrap { overscroll-behavior: contain; }
-.list-page .list-stack > .el-pagination { margin-top: 12px; }
+/* Shared by teacher lists, including tables teleported into dialogs and drawers. */
+.el-table.teacher-table {
+  --el-table-header-bg-color: #f7f9fc;
+  --el-table-header-text-color: #213451;
+  --el-table-text-color: #273b51;
+  --el-table-border-color: #e7edf4;
+  --el-table-row-hover-bg-color: #f3f8fc;
+  --teacher-head-height: 44px;
+  --teacher-row-height: 50px;
+  font-variant-numeric: tabular-nums;
+}
+.el-table.teacher-table th.el-table__cell {
+  height: var(--teacher-head-height);
+  font-size: 14px;
+  font-weight: 600;
+}
+.el-table.teacher-table td.el-table__cell { height: var(--teacher-row-height); padding-block: 8px; }
+.el-table.teacher-table .cell { padding-inline: 10px; line-height: 1.55; }
+.teacher-table .el-tag--small { font-size: 12px; height: 22px; padding-inline: 7px; border-radius: 4px; }
+.teacher-table .el-tag--success { --el-tag-text-color: #13765b; --el-tag-bg-color: #e9faf2; --el-tag-border-color: #cef1df; }
+.teacher-table .el-tag--info { --el-tag-text-color: #54647b; --el-tag-bg-color: #f1f4f8; --el-tag-border-color: #e2e8f0; }
+.teacher-table .el-tag--warning { --el-tag-text-color: #98510f; --el-tag-bg-color: #fff6e5; --el-tag-border-color: #ffebc6; }
+.teacher-table .el-tag--danger { --el-tag-text-color: #bb3443; --el-tag-bg-color: #fff0f2; --el-tag-border-color: #ffd8de; }
+.teacher-table .el-button--small.is-plain {
+  height: 28px;
+  padding-inline: 8px;
+  border-radius: 4px;
+  font-weight: 500;
+}
+.teacher-table .el-button--primary.is-plain {
+  --el-button-text-color: #2663ae;
+  --el-button-bg-color: #eef5ff;
+  --el-button-border-color: #c5dcfa;
+  --el-button-hover-text-color: #fff;
+  --el-button-hover-border-color: #286cc4;
+  --el-button-hover-bg-color: #286cc4;
+}
+.teacher-table .el-button--danger.is-plain {
+  --el-button-text-color: #be3541;
+  --el-button-bg-color: #fff2f2;
+  --el-button-border-color: #ffcecf;
+}
+.teacher-table .cell > .el-button.is-plain + .el-button.is-plain { margin-left: 6px; }
+.teacher-table .table-actions { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.teacher-table .table-actions .el-button + .el-button { margin-left: 0; }
 .list-page .list-stack > .sc-head { margin-bottom: 12px; }
 .list-page .list-tools { padding: 14px 18px; }
 .list-tools .filter-form { display: grid; align-items: center; gap: 12px; }
@@ -205,7 +271,6 @@ button {
   padding: 12px 18px;
   border-bottom: 1px solid #edf1f7;
 }
-.list-records .list-table th.el-table__cell { height: 42px; }
 .list-footer {
   display: flex;
   align-items: center;
@@ -216,10 +281,9 @@ button {
   font-size: 14px;
   border-top: 1px solid #edf1f7;
 }
-.list-footer .el-pagination { margin: 0; }
 @media (max-width: 1180px), (max-height: 780px) {
   .sc-page.list-page { gap: 10px; }
   .list-page > .sc-panel.list-stack:not(.list-records) { padding-block: 12px; }
   .list-page .list-tools, .list-records .table-toolbar, .list-footer { padding: 9px 14px; }
-  .list-page .list-stack > .el-pagination { margin-top: 8px; }
+  .el-table.teacher-table { --teacher-head-height: 40px; --teacher-row-height: 44px; }
 }

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import TablePagination from '../../components/TablePagination.vue'
+import { useTablePage } from '../../composables/useTablePage'
 import { useListTable } from '../../composables/useListTable'
 import { computed, onMounted, ref } from 'vue'
 import { ArrowDown, Plus } from '@element-plus/icons-vue'
@@ -9,7 +11,6 @@ import { teaching } from '../../stores/teaching'
 const router = useRouter()
 const dashboard = ref<DashboardOverview>()
 const failed = ref(false)
-const page = ref(1)
 const filter = ref('')
 const filtered = computed(() => (dashboard.value?.recentTasks || []).filter(t => !filter.value || t.status === filter.value))
 async function load() {
@@ -33,7 +34,8 @@ const repeatedNames = computed(() => {
   }
   return duplicates
 })
-useListTable(page, filtered)
+const {page,pageSize,visibleRows}=useTablePage(()=>filtered.value)
+useListTable(page, pageSize, filtered)
 </script>
 <template>
   <section class="sc-page list-page">
@@ -71,7 +73,7 @@ useListTable(page, filtered)
             <el-radio-button value="待发布">待发布 {{dashboard.readyCount}}</el-radio-button>
           </el-radio-group>
         </div>
-        <el-table ref="listTable" class="list-table" height="100%" scrollbar-always-on :data="filtered.slice((page-1)*8,page*8)" empty-text="当前范围暂无教学任务" row-key="id">
+        <el-table ref="listTable" class="teacher-table list-table" height="100%" scrollbar-always-on :data="visibleRows" empty-text="当前范围暂无教学任务" row-key="id">
           <el-table-column prop="title" label="任务名称" min-width="185" show-overflow-tooltip/>
           <el-table-column v-if="!teaching.classId" label="教学班" min-width="156" show-overflow-tooltip>
             <template #default="{ row }">
@@ -81,10 +83,14 @@ useListTable(page, filtered)
           <el-table-column prop="deadline" label="截止时间" width="156"/>
           <el-table-column label="提交人数" width="100"><template #default="{row}">{{row.submitted}} / {{row.total}}</template></el-table-column>
           <el-table-column label="提交率" min-width="120"><template #default="{row}"><el-progress v-if="row.rate!==null" :percentage="row.rate" :stroke-width="6" color="#128577"/><span v-else>暂无成员</span></template></el-table-column>
-          <el-table-column prop="status" label="状态" width="88"/>
-          <el-table-column width="96" label="操作" fixed="right"><template #default="{row}"><el-button link type="primary" @click="router.push('/teacher/tasks/'+row.id+'/submissions')">查看提交</el-button></template></el-table-column>
+          <el-table-column label="状态" width="92" align="center">
+            <template #default="{row}">
+              <el-tag size="small" :type="row.status==='待批改'?'warning':row.status==='待发布'?'primary':'info'">{{row.status}}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column width="108" label="操作" align="center" fixed="right"><template #default="{row}"><el-button plain size="small" type="primary" @click="router.push('/teacher/tasks/'+row.id+'/submissions')">查看提交</el-button></template></el-table-column>
         </el-table>
-        <el-pagination v-if="filtered.length>8" v-model:current-page="page" :total="filtered.length" :page-size="8" layout="total, prev, pager, next" />
+        <TablePagination v-model:current-page="page" v-model:page-size="pageSize" :total="filtered.length"/>
       </section>
     </template>
     <el-result v-else-if="failed" icon="warning" title="无法获取教学数据"><template #extra><el-button @click="load">重新加载</el-button></template></el-result>

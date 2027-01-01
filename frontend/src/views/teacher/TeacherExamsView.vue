@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Plus, ArrowDown } from '@element-plus/icons-vue'
+import { Plus, ArrowDown, Download, Upload } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
 import { confirmDanger, confirmPrimary } from '../../utils/confirm'
 import { appendQuestionKnowledge, batchQuestions, copyQuestion, deleteQuestion, getQuestionBank,
@@ -27,7 +27,7 @@ const questions = ref<QuestionDto[]>([])
 const selection = ref<QuestionDto[]>([])
 const filtered = ref<QuestionDto[]>([])
 const ids = computed(() => selection.value.map(q => q.id))
-const publicSelected = computed(() => selection.value.some(q => q.bankCode))
+const publicSelected = computed(() => selection.value.some(q => q.bankCode != null))
 const editor = ref<{ question?: QuestionDto }>()
 const showImport = ref(false)
 const showAi = ref(false)
@@ -76,12 +76,12 @@ function initialize() {
     } finally { working.value = false }
   }, '确认初始化', '初始化公共题库')
 }
-function addToBasket() {
-  if (selection.value.some(q => q.status !== 'PUBLISHED' || !validKnowledge(q.knowledgeNodeIds ?? []).length)) {
+function addToBasket(rows: QuestionDto[]) {
+  if (rows.some(q => q.status !== 'PUBLISHED' || !validKnowledge(q.knowledgeNodeIds ?? []).length)) {
     ElMessage.warning('请先移除停用或待补充知识点的题目。')
     return
   }
-  router.push({ path: '/teacher/exams/compose', query: { ids: ids.value.join(',') } })
+  router.push({ path: '/teacher/exams/compose', query: { ids: rows.map(q => q.id).join(',') } })
 }
 function remove(rows: QuestionDto[]) {
   const used = rows.filter(q => q.paperCount || q.usageCount).length
@@ -103,8 +103,9 @@ function change(command: string) {
   confirmPrimary('已选 ' + target.length + ' 道个人题目，确认' + verb + '？',
     () => mutate(() => batchQuestions(target, status ? { status } : { difficulty:command }), '已更新 ' + target.length + ' 道题目。'))
 }
-async function download(scope: string) {
-  const target = scope === 'selection' ? ids.value : scope === 'filter' ? filtered.value.map(q => q.id) : []
+async function download(scope: string | number) {
+  const target = typeof scope === 'number' ? [scope]
+    : scope === 'selection' ? ids.value : scope === 'filter' ? filtered.value.map(q => q.id) : []
   if (scope !== 'all' && !target.length) return
   try { await questionWorkbook(target) }
   catch (e) { ElMessage.error(e instanceof Error ? e.message : '导出失败') }
@@ -112,45 +113,47 @@ async function download(scope: string) {
 </script>
 
 <template>
-  <div class="sc-page list-page">
+  <div class="sc-page" :class="{ 'list-page': !paperTab }">
     <header class="sc-head">
       <div class="sc-tools">
         <h1>题库组卷</h1>
-        <div class="mode-switch">
-          <button :aria-pressed="!paperTab" @click="navigate('questions')">题库管理</button>
-          <button :aria-pressed="paperTab" @click="navigate('papers')">试卷管理</button>
-        </div>
+        <el-radio-group aria-label="题库组卷视图" :model-value="paperTab?'papers':'questions'"
+          @change="navigate($event==='papers'?'papers':'questions')">
+          <el-radio-button value="questions">题库管理</el-radio-button>
+          <el-radio-button value="papers">试卷管理</el-radio-button>
+        </el-radio-group>
       </div>
-      <div class="sc-tools">
+      <el-button-group aria-label="组卷方式">
         <el-button @click="router.push('/teacher/exams/compose')">手动组卷</el-button>
-        <el-button :type="paperTab ? 'primary' : 'default'" @click="router.push('/teacher/exams/compose/auto')">自动组卷</el-button>
+        <el-button @click="router.push('/teacher/exams/compose/auto')">自动组卷</el-button>
         <el-button @click="showAi = true">AI 组卷</el-button>
-      </div>
+      </el-button-group>
     </header>
     <el-alert v-if="failure" title="加载失败，请重新获取题库及知识点。" type="error" :closable="false">
       <el-button link @click="reload">重试</el-button>
     </el-alert>
     <PaperLibrary v-if="paperTab" ref="library" />
-    <section v-else v-loading="loading || working" class="sc-panel list-stack">
-      <div class="sc-head">
-        <div class="sc-tools">
-          <el-button type="primary" :icon="Plus" @click="editor = {}">新增题目</el-button>
-          <el-button @click="showImport = true">导入题目</el-button>
-          <el-dropdown trigger="click" @command="download">
-            <el-button>导出<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
-            <template #dropdown><el-dropdown-menu>
-              <el-dropdown-item command="selection" :disabled="!selection.length">已选题目（{{ selection.length }}）</el-dropdown-item>
-              <el-dropdown-item command="filter" :disabled="!filtered.length">筛选结果（{{ filtered.length }}）</el-dropdown-item>
-              <el-dropdown-item command="all">全部可见题目</el-dropdown-item>
-            </el-dropdown-menu></template>
-          </el-dropdown>
-        </div>
-        <el-button v-if="teaching.course?.canEdit" link type="primary" @click="initialize">初始化公共题库</el-button>
-      </div>
+    <section v-else v-loading="loading || working" class="list-stack">
       <QuestionList :questions="questions" @selected="selection = $event" @filter="filtered = $event"
+        @picked="addToBasket([$event])" @export-question="download"
         @edit="editor = { question: $event }" @delete="remove([$event])"
         @copy="q => mutate(() => copyQuestion(q.id), '已复制到个人题库。')">
-        <el-button size="small" type="primary" @click="addToBasket">加入试题篮</el-button>
+        <template #toolbar>
+          <div class="sc-tools">
+            <el-button type="primary" :icon="Plus" @click="editor = {}">新增题目</el-button>
+            <el-button :icon="Upload" @click="showImport = true">导入题目</el-button>
+            <el-dropdown trigger="click" @command="download">
+              <el-button :icon="Download">导出<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
+              <template #dropdown><el-dropdown-menu>
+                <el-dropdown-item command="selection" :disabled="!selection.length">已选题目（{{ selection.length }}）</el-dropdown-item>
+                <el-dropdown-item command="filter" :disabled="!filtered.length">筛选结果（{{ filtered.length }}）</el-dropdown-item>
+                <el-dropdown-item command="all">全部可见题目</el-dropdown-item>
+              </el-dropdown-menu></template>
+            </el-dropdown>
+          </div>
+          <el-button v-if="teaching.course?.canEdit" link type="primary" @click="initialize">初始化公共题库</el-button>
+        </template>
+        <el-button size="small" type="primary" @click="addToBasket(selection)">加入试题篮</el-button>
         <el-button size="small" :disabled="publicSelected" @click="tags = []; batch = true">补充知识点</el-button>
         <el-dropdown :disabled="publicSelected" trigger="click" @command="change">
           <el-button size="small" :disabled="publicSelected" :title="publicSelected ? '公共题目请先复制' : ''">批量管理</el-button>
@@ -177,9 +180,3 @@ async function download(scope: string) {
     <AiPaperDialog v-if="showAi" @close="showAi = false" @done="generated" />
   </div>
 </template>
-
-<style scoped>
-.mode-switch { display:flex; margin-left:12px; padding:3px; background:#e7eeee; border-radius:7px; }
-.mode-switch button { font:inherit; font-size:14px; color:#4b6368; background:none; cursor:pointer; border:0; border-radius:5px; padding:7px 16px; }
-.mode-switch button[aria-pressed=true] { background:white; color:#006e5f; font-weight:600; box-shadow:0 1px 4px #113b3710; }
-</style>

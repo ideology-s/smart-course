@@ -187,6 +187,42 @@ POST /api/papers/generation
 | 约束 | 常用 totalScore、types、difficultyRatios。可选 requiredNodeIds、excludedPaperIds、lockedQuestionIds、seed。 |
 | 成功响应 | feasible、reason、messages、available、difficultyTargets、seed、questions、summary |
 
+### AI 组卷前的班级分析
+GET /api/papers/ai-weaknesses?classId=17
+
+仅本课程的任课教师可查。按当前在班学生已发布、计分且批改完整的考试记录计算，以考试发布时的知识点快照为准。没有有效作答的知识点不参与判断。
+
+响应中的 `classId`、`className` 标识分析对象，`assessedCount` 是有成绩的知识点数。`weakPoints` 各项含 `nodeId`、`name`、平均掌握度 `average`（百分数）、有效人数 `valid`、低于 60% 的人数 `weakCount` 和小样本标记 `small`。平均掌握度低于 60% 或至少半数有效学生低于 60% 时列入。先列样本充分的知识点，各组按掌握度升序。少于两次考试、两道题、三名学生或有效人数不足全班一半时标为小样本，仅作参考。
+
+### AI 组卷
+POST /api/papers/ai-generate
+
+| 组卷方向 `focusMode` | 输入与选题方式 |
+| --- | --- |
+| `BALANCED` | 默认均衡覆盖，兼容原有请求。 |
+| `CLASS_WEAKNESS` | 必传 `classId`，可用 `focusText` 补充要求。后端重新分析成绩，只向模型提供候选题涉及的薄弱点汇总。 |
+| `TEACHER_FOCUS` | 必填 `focusText`，如“侧重列表切片与字典遍历，重点考查代码输出”。没有直接文字匹配时由模型根据题干和知识点名称判断。 |
+
+教师输入最多 300 字。示例请求如下。
+
+```json
+{
+  "focusMode": "CLASS_WEAKNESS",
+  "classId": 17,
+  "focusText": "加强代码阅读",
+  "paperTitle": "Python 巩固练习",
+  "durationMinutes": 60,
+  "totalScore": 100,
+  "questionTypeCounts": {"single": 6, "multiple": 2, "fill": 4, "short": 2},
+  "difficultyRatios": {"easy": 0.4, "medium": 0.4, "hard": 0.2},
+  "knowledgeNodeIds": []
+}
+```
+
+题量为 1 至 100，难度比例之和为 1。知识点范围留空可从本课程公共题库和教师可用的自建题中选择。指定范围后，每道题至少关联其中一个知识点，整卷须覆盖全部指定知识点。班级模式下，范围内须有可用薄弱点且至少命中一道题。优先题充足时要求题量过半，题型、难度或题库限制下以可行组合的命中量为准。无成绩、无薄弱点、条件冲突时返回 400 并提示调整。校验失败不保存试卷。
+
+成功返回已保存的课程试卷，班级仅用作分析依据，不自动发布。创建人取当前登录教师。`ruleJson` 记录原始组卷条件、最低重点题量 `minPriorityCount`、实际命中题号 `matchedQuestionIds` 和最终选题。
+
 ### 保存试卷
 POST /api/papers
 
@@ -421,6 +457,8 @@ GET /api/mastery/nodes/{nodeId}
 | 路径必填 | nodeId 整数 |
 | 查询参数 | classId * 整数，studentId 整数，taskId 整数 |
 | 成功响应 | node、description、relatedQuestions、resources、students、questions、answers |
+
+教师查看全班时，`questions` 取自考试时的试卷快照，`relatedQuestions` 取自当前题库。两者均提供题型、难度、选项、分值、参考答案和解析（`questionType`、`difficulty`、`optionsJson`、`questionScore`、`answerJson`、`analysis`）。查看个人时，题库关联列表为空，实际考题不提供参考答案和解析。
 
 ### 导出分析
 GET /api/mastery/export
@@ -986,6 +1024,7 @@ GET /api/gradebook?classId=700&page=1&pageSize=20 返回 students 和 stats，GE
 | GET | /api/papers | 教师 | Q classId knowledgeNodeIds |
 | POST | /api/papers | 教师 |  B JSON |
 | POST | /api/papers/ai-generate | 教师 |  B JSON |
+| GET | /api/papers/ai-weaknesses | 教师 | Q classId* |
 | POST | /api/papers/generation | 教师 |  B JSON |
 | PUT | /api/papers/{id} | 教师 |  B JSON |
 | DELETE | /api/papers/{id} | 教师 | — |

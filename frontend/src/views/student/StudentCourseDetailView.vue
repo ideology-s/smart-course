@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { taskTitle } from '../../utils/taskTitle'
 import { showStudentFileName } from '../../utils/studentFileLabel'
 import StudyPlayer from '../../components/video/StudyPlayer.vue'
 import { studentScope } from '../../stores/studentClass'
@@ -351,8 +352,8 @@ watch([activeMode, activeVideoId, activeResourceId], () => {
           </div>
           <RouterLink v-for="task in outline.tasks" :key="task.id" class="task-row" :to="`/student/tasks/${task.id}`">
             <div class="task-info">
-              <strong>{{ task.title }}</strong>
-              <span>{{ taskNames[task.taskType] || '任务' }} · {{ task.deadlineAt ? task.deadlineAt.replace('T', ' ').substring(0, 16) : '无截止日期' }}</span>
+              <strong>{{ taskTitle(task.title) }}</strong>
+              <span>{{ taskNames[task.taskType] || '任务' }}　{{ task.deadlineAt ? task.deadlineAt.replace('T', ' ').substring(0, 16) : '无截止日期' }}</span>
             </div>
             <div class="task-status">
               <span :class="'status-' + task.status">{{ statusLabel(task.status) }}</span>
@@ -450,8 +451,8 @@ watch([activeMode, activeVideoId, activeResourceId], () => {
                   <el-icon><List /></el-icon>
                 </div>
                 <div class="lesson-meta">
-                  <strong class="lesson-name">{{ task.title }}</strong>
-                  <span class="lesson-duration">{{ taskNames[task.taskType] || '任务' }} · {{ statusLabel(task.status) }}</span>
+                  <strong class="lesson-name">{{ taskTitle(task.title) }}</strong>
+                  <span class="lesson-duration">{{ taskNames[task.taskType] || '任务' }}　{{ statusLabel(task.status) }}</span>
                 </div>
               </RouterLink>
             </div>

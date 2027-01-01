@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { taskTitle } from '../../utils/taskTitle'
 import { studentScope } from '../../stores/studentClass'
 import { computed, onMounted, ref } from 'vue'
 import {
@@ -134,9 +135,9 @@ function mapTask(apiTask: StudentTaskSummary): DisplayTask {
 
   return {
     id: apiTask.id,
-    title: apiTask.taskTitle,
+    title: taskTitle(apiTask.taskTitle),
     course: courseName,
-    examSummary: type === 'quiz' ? [ apiTask.durationMinutes && apiTask.durationMinutes + ' 分钟', apiTask.questionCount && apiTask.questionCount + ' 题', apiTask.totalScore != null && apiTask.totalScore + ' 分'].filter(Boolean).join(' · ') : '',
+    examSummary: type === 'quiz' ? [ apiTask.durationMinutes && apiTask.durationMinutes + ' 分钟', apiTask.questionCount && apiTask.questionCount + ' 题', apiTask.totalScore != null && apiTask.totalScore + ' 分'].filter(Boolean).join('　') : '',
     chapter: resolveChapterTitle(apiTask),
     type: type as TaskType,
     status,
@@ -297,7 +298,7 @@ onMounted(fetchTasks)
             <strong v-if="task.score !== undefined">{{ task.score }} / {{ task.totalScore || 0 }} 分</strong>
             <span v-else-if="task.status === 'submitted'">待发布成绩</span>
           </div>
-          <details v-if="task.description && task.description !== task.title" class="task-desc">
+          <details v-if="task.description && taskTitle(task.description) !== task.title" class="task-desc">
             <summary>任务说明</summary>
             {{ task.description }}
           </details>

@@ -27,6 +27,10 @@ public final class MasteryMath {
         return "WEAK";
     }
 
+    static boolean meetsWeakThreshold(String level, int weakCount, int valid) {
+        return valid > 0 && ("WEAK".equals(level) || weakCount * 2 >= valid);
+    }
+
     record Key(long taskId, long questionId) {}
     record Observation(long studentId, Key key, BigDecimal score, BigDecimal full, LocalDateTime assessedAt) {}
     public record Cell(BigDecimal score, BigDecimal full, BigDecimal mastery, String level, int questionCount,
@@ -97,7 +101,7 @@ public final class MasteryMath {
             BigDecimal average = valid == 0 ? null : sum.divide(BigDecimal.valueOf(valid), MC);
             boolean small = valid > 0 && (keys.size() < 2 || tasks.size() < 2 || (!individual && (valid < 3 || valid * 2 < total)));
             String level = level(average);
-            boolean weak = !small && valid > 0 && (level.equals("WEAK") || weakCount * 2 >= valid);
+            boolean weak = !small && meetsWeakThreshold(level, weakCount, valid);
             return new Statistics(valid, total, total - valid, keys.size(), tasks.size(),
                     output(percent(BigDecimal.valueOf(valid),BigDecimal.valueOf(total))),
                     output(average), output(percent(score, full)), score, full, fluent, good, basic, weakCount,

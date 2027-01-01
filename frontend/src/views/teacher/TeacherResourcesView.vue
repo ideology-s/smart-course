@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import KnowledgeTags from '../../components/KnowledgeTags.vue'
 import { useListTable } from '../../composables/useListTable'
 import { computed, inject, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import * as echarts from 'echarts'
+import { heatPalette } from '../../components/video/heat'
 import { useRoute, useRouter } from 'vue-router'
-import zhCn from 'element-plus/es/locale/lang/zh-cn'
+import TablePagination from '../../components/TablePagination.vue'
 import KnowledgeScopeHint from '../../components/teacher/KnowledgeScopeHint.vue'
 import KnowledgeTagInput from '../../components/teacher/KnowledgeTagInput.vue'
 import type { UploadFile, UploadUserFile } from 'element-plus'
@@ -277,7 +279,7 @@ const renderVideoHeatmapChart = () => {
       text: ['高', '低'],
       textGap: 8,
       textStyle: { color: '#64748b', fontSize: 12 },
-      inRange: { color: ['#ffffcc', '#ffeda0', '#fed976', '#feb24c', '#fd8d3c', '#f03b20', '#bd0026'] },
+      inRange: { color: heatPalette },
     },
     series: [{
       name: '学习热度',
@@ -338,14 +340,14 @@ useListTable(pagedResources)
 watch([keyword, selectedCatalogId, selectedKnowledge, selectedType, pageSize], () => { currentPage.value = 1 })
 watch(totalCount, total => { currentPage.value = Math.min(currentPage.value, Math.max(1, Math.ceil(total / pageSize.value))) })
 
-const typeMeta: Record<ResourceType, { label: string; className: string }> = {
-  PDF: { label: 'PDF', className: 'type-doc' },
-  PPT: { label: 'PPT', className: 'type-ppt' },
-  WORD: { label: 'Word', className: 'type-doc' },
-  VIDEO: { label: '视频', className: 'type-video' },
-  IMAGE: { label: '图片', className: 'type-image' },
-  LINK: { label: '链接', className: 'type-link' },
-  CODE: { label: '代码', className: 'type-code' },
+const typeMeta: Record<ResourceType, { label: string; tag: 'primary' | 'success' | 'warning' | 'info' }> = {
+  PDF: { label: 'PDF', tag: 'primary' },
+  PPT: { label: 'PPT', tag: 'warning' },
+  WORD: { label: 'Word', tag: 'primary' },
+  VIDEO: { label: '视频', tag: 'success' },
+  IMAGE: { label: '图片', tag: 'success' },
+  LINK: { label: '链接', tag: 'success' },
+  CODE: { label: '代码', tag: 'info' },
 }
 
 
@@ -440,10 +442,10 @@ const normalizeTrackingHeatmap = (tracking: ResourceTracking) => {
 
 const videoTrackingHint = computed(() => {
   const tracking = rawVideoTracking.value
-  if (videoTrackingLoading.value) return '正在同步学习统计数据...'
+  if (videoTrackingLoading.value) return '同步中…'
   if (videoTrackingError.value) return videoTrackingError.value
-  if (!tracking || tracking.learnerCount === 0) return '暂无可用的学习统计数据。'
-  return `来自 ${tracking.learnerCount} 名学生的播放行为统计。`
+  if (!tracking || tracking.learnerCount === 0) return '暂无学习数据'
+  return ''
 })
 
 const videoTrackingDetail = computed(() => {
@@ -1032,7 +1034,7 @@ const resetFilters = () => {
 
       <el-table
         ref="listTable" height="100%" scrollbar-always-on
-        class="list-table resource-table"
+        class="teacher-table list-table resource-table"
         :data="pagedResources"
         row-key="key"
         v-loading="loading"
@@ -1048,9 +1050,9 @@ const resetFilters = () => {
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="类型" width="76">
+        <el-table-column label="类型" align="center" width="76">
           <template #default="{ row }">
-            <span class="type-chip" :class="getTypeMeta(row.type).className">{{ getTypeMeta(row.type).label }}</span>
+            <el-tag size="small" :type="getTypeMeta(row.type).tag">{{ getTypeMeta(row.type).label }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="关联目录" min-width="138">
@@ -1060,17 +1062,14 @@ const resetFilters = () => {
         </el-table-column>
         <el-table-column prop="className" label="教学班" min-width="170" show-overflow-tooltip />
         <el-table-column prop="semester" label="学期" width="110" show-overflow-tooltip />
-        <el-table-column label="知识点" min-width="136">
+        <el-table-column label="知识点" min-width="175">
           <template #default="{ row }">
-            <div class="knowledge-mini-list">
-              <span v-for="(point, i) in knowledgeNames(row.knowledgeNodeIds.slice(0, 2))" :key="row.knowledgeNodeIds[i]">{{ point }}</span>
-              <span v-if="row.knowledgeNodeIds.length > 2">+{{ row.knowledgeNodeIds.length - 2 }}</span>
-              <span v-if="!row.knowledgeNodeIds.length" class="muted">未关联</span>
-            </div>
+            <KnowledgeTags v-if="row.knowledgeNodeIds.length" :items="knowledgeNames(row.knowledgeNodeIds)" />
+            <span v-else class="muted">未关联</span>
           </template>
         </el-table-column>
         <el-table-column prop="uploadTime" label="上传时间" width="146" />
-        <el-table-column label="操作" width="210" align="center" fixed="right">
+        <el-table-column label="操作" width="226" align="center" fixed="right">
           <template #default="{ row }">
             <el-button v-if="row.standaloneVideo" plain type="primary" size="small" @click="editVideoTags(row)">管理视频知识点</el-button>
             <div v-else class="table-actions">
@@ -1087,20 +1086,7 @@ const resetFilters = () => {
         </el-table-column>
       </el-table>
 
-      <div class="list-footer resource-pagination">
-        <span class="total-text">共 {{ totalCount }} 条</span>
-        <el-config-provider :locale="zhCn">
-          <el-pagination
-            v-model:current-page="currentPage"
-            v-model:page-size="pageSize"
-            background
-            :pager-count="5"
-            layout="sizes, prev, pager, next, jumper"
-            :total="totalCount"
-            :page-sizes="[5, 10, 20, 50]"
-          />
-        </el-config-provider>
-      </div>
+      <TablePagination class="list-footer resource-pagination" v-model:current-page="currentPage" v-model:page-size="pageSize" :total="totalCount" />
     </section>
 
     <el-dialog v-model="videoDialogVisible" title="管理视频知识点" width="min(600px, 94vw)">
@@ -1125,7 +1111,7 @@ const resetFilters = () => {
           </el-select>
         </el-form-item>
         <el-form-item label="目标教学班" required>
-          <el-select v-model="resourceForm.visibleScope" multiple filterable collapse-tags collapse-tags-tooltip placeholder="选择一个或多个教学班">
+          <el-select v-model="resourceForm.visibleScope" multiple filterable collapse-tags collapse-tags-tooltip placeholder="选择教学班">
             <el-option v-for="cls in uploadClasses" :key="cls.id" :label="classLabel(cls.id)" :value="cls.id" />
           </el-select>
         </el-form-item>
@@ -1133,8 +1119,6 @@ const resetFilters = () => {
         <el-form-item label="允许下载"><el-switch v-model="resourceForm.downloadEnabled" active-text="允许" inactive-text="仅预览" /></el-form-item>
       </el-form>
       <div class="resource-import-panel upload-file-section">
-        <strong>上传课程资源文件</strong>
-        <p>所选教学班将各收到一份文件。</p>
         <el-upload
           v-model:file-list="uploadFileList"
           class="resource-uploader"
@@ -1145,8 +1129,7 @@ const resetFilters = () => {
           :on-remove="handleUploadFileRemove"
         >
           <el-icon class="upload-icon"><Upload /></el-icon>
-          <div>拖放或点击选择文件</div>
-          <template #tip><p class="upload-tip">支持 PDF、PPT、Word、视频、图片和代码。</p></template>
+          <div>点击或拖入文件</div>
         </el-upload>
       </div>
       <template #footer>
@@ -1156,14 +1139,13 @@ const resetFilters = () => {
     </el-dialog>
     <el-dialog v-model="batchDialogVisible" title="批量上传资源" width="620px" class="resource-dialog">
       <div class="resource-import-panel">
-        <strong>批量上传课程资源</strong>
-        <el-select v-model="batchClassId" filterable placeholder="请选择目标教学班">
+        <el-select v-model="batchClassId" filterable placeholder="选择教学班">
           <el-option v-for="cls in uploadClasses" :key="cls.id" :label="classLabel(cls.id)" :value="cls.id" />
         </el-select>
-        <KnowledgeTagInput v-model="batchKnowledge" placeholder="为本批资源选择知识点（可选）" />
+        <KnowledgeTagInput v-model="batchKnowledge" placeholder="选择知识点（可选）" />
         <el-upload v-model:file-list="batchFileList" drag multiple :auto-upload="false">
           <el-icon class="upload-icon"><Upload /></el-icon>
-          <div>拖拽多个文件到此处，或点击选择文件</div>
+          <div>点击或拖入多个文件</div>
         </el-upload>
       </div>
       <template #footer>
@@ -1220,7 +1202,7 @@ const resetFilters = () => {
         >
           <el-icon class="upload-icon"><Upload /></el-icon>
           <div>拖拽或点击另存为新资源</div>
-          <template #tip><p class="upload-tip">不选文件只改信息。上传新文件会另存，原任务仍使用原文件。</p></template>
+          <template #tip><p class="upload-tip">新文件另存，原任务仍使用原文件。</p></template>
         </el-upload>
       </div>
 
@@ -1312,9 +1294,9 @@ const resetFilters = () => {
           <div class="tracking-panel-head">
             <div>
               <h3>视频学习追踪</h3>
-              <p>{{ videoTrackingHint }}</p>
+              <p v-if="videoTrackingHint">{{ videoTrackingHint }}</p>
             </div>
-            <span v-if="rawVideoTracking?.learnerCount">{{ videoTrackingDetail.completionRate }}%</span>
+            <span v-if="rawVideoTracking?.learnerCount">{{ rawVideoTracking.learnerCount }} 人观看</span>
           </div>
           <template v-if="rawVideoTracking?.learnerCount">
           <div class="tracking-metrics">
@@ -1344,7 +1326,6 @@ const resetFilters = () => {
           <div v-if="videoTrackingDetail.heatmap.length" class="tracking-heatmap">
             <div class="heatmap-title">
               <h4>学习热力图</h4>
-              <span>横轴为视频时间片，颜色表示行为热度强弱</span>
             </div>
             <div ref="videoHeatmapChartRef" class="video-heatmap-chart" aria-label="视频时间轴学习热力图"></div>
           </div>
@@ -1388,15 +1369,6 @@ const resetFilters = () => {
   border-color: var(--el-color-primary);
 }
 
-.resource-table :deep(.cell) {
-  padding-inline: 8px;
-  text-wrap: balance;
-}
-
-
-.resource-table :deep(.el-table__row) {
-  height: 56px;
-}
 
 .resource-title-cell strong {
   display: block;
@@ -1405,68 +1377,14 @@ const resetFilters = () => {
   overflow-wrap: anywhere;
 }
 
-.type-chip,
-.status-chip,
-.preview-status,
-.knowledge-mini-list span,
-.knowledge-list span,
-.empty-tag {
-  display: inline-flex;
-  align-items: center;
-  height: 24px;
-  padding: 0 9px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.type-doc { color: #2563eb; background: #eff6ff; border: 1px solid #bfdbfe; }
-.type-ppt { color: #d97706; background: #fff7ed; border: 1px solid #fed7aa; }
-.type-video { color: #7c3aed; background: #f5f3ff; border: 1px solid #ddd6fe; }
-.type-image { color: #0f766e; background: #ecfdf5; border: 1px solid #bbf7d0; }
-.type-link { color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; }
-.type-code { color: #475569; background: #f8fafc; border: 1px solid #dbe3ee; }
-.knowledge-mini-list,
-.knowledge-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.knowledge-mini-list span,
-.knowledge-list span {
-  color: #0f8f7f;
-  background: #f0fdfa;
-  border: 1px solid #bdeee6;
-}
-
-.empty-tag,
 .muted {
   color: #94a3b8 !important;
 }
 
-.table-actions {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.table-actions :deep(.el-button) { padding-inline: 6px; }
-.table-actions :deep(.el-button + .el-button) { margin-left: 0; }
 .resource-import-panel {
   padding: 2px 0 18px;
 }
 
-.resource-import-panel strong {
-  display: block;
-  margin-bottom: 8px;
-  color: #20363e;
-  font-size: 16px;
-}
-
-.resource-import-panel p,
 .upload-tip {
   margin: 0 0 14px;
   color: #64748b;
@@ -1675,7 +1593,6 @@ const resetFilters = () => {
 }
 
 .tracking-panel-head p,
-.heatmap-title span,
 .tracking-segment-card p {
   margin: 6px 0 0;
   color: #64748b;
@@ -1686,8 +1603,8 @@ const resetFilters = () => {
 .tracking-panel-head > span {
   min-width: 64px;
   color: var(--el-color-primary);
-  font-size: 26px;
-  font-weight: 800;
+  font-size: 15px;
+  font-weight: 600;
   text-align: right;
 }
 

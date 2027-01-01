@@ -81,7 +81,32 @@ export function runGeneration(data: PaperRules) {
   return request.post<unknown, { data: GenerationResult }>('/api/papers/generation', data)
 }
 
+export type AiPaperFocus = 'BALANCED' | 'CLASS_WEAKNESS' | 'TEACHER_FOCUS'
+
+export interface PaperWeaknesses {
+  classId: number
+  className: string
+  assessedCount: number
+  weakPoints: {
+    nodeId: number
+    name: string
+    average: number
+    valid: number
+    weakCount: number
+    small: boolean
+  }[]
+}
+
+export function getPaperWeaknesses(classId: number) {
+  return request.get<unknown, { data: PaperWeaknesses }>('/api/papers/ai-weaknesses', {
+    params: { classId },
+    skipGlobalErrorMessage: true,
+  })
+}
+
 export function generateAiPaper(data: {
+  focusMode?: AiPaperFocus
+  focusText?: string
   classId?: number
   paperTitle: string
   totalScore: number

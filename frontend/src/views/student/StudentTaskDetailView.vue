@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { taskTitle } from '../../utils/taskTitle'
 import { showStudentFileName } from '../../utils/studentFileLabel'
 import StudyPlayer from '../../components/video/StudyPlayer.vue'
 import { useUserStore } from '../../stores/user'
@@ -134,7 +135,7 @@ const currentTask = computed<DisplayTask | null>(() => {
 
   return {
     id: t.id,
-    title: t.taskTitle,
+    title: taskTitle(t.taskTitle),
     taskType: t.taskType,
     status,
     deadline: t.deadlineAt ? t.deadlineAt.replace('T', ' ').substring(0, 16) : '无截止日期',

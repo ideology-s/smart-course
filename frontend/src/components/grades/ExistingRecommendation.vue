@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { taskTitle } from '../../utils/taskTitle'
 import { computed } from 'vue'
 import { MagicStick } from '@element-plus/icons-vue'
 import { generateStudentLearningRecommendation, savedLearningRecommendation, type LearningRecommendation } from '../../api/teacherGrades'
@@ -7,18 +8,18 @@ const props=defineProps<{classId:number;studentId:number}>()
 import { useRecommendation } from './useRecommendation'
 const normalizeLearningRecommendation = (value: Partial<LearningRecommendation> | null | undefined): LearningRecommendation => ({
   summary: String(value?.summary || '暂未生成学习概述'),
-  priority: String(value?.priority || '建议结合成绩构成、低分任务和薄弱知识点安排复习。'),
+  priority: String(value?.priority || ''),
   weakPoints: Array.isArray(value?.weakPoints) ? value.weakPoints.map(String) : [],
   resources: Array.isArray(value?.resources) ? value.resources.map((item) => ({
     resourceId: item.resourceId,
     title: String(item.title || '推荐资源'),
     type: item.type ? String(item.type) : undefined,
-    reason: String(item.reason || '与当前薄弱点相关'),
+    reason: String(item.reason || ''),
   })) : [],
   tasks: Array.isArray(value?.tasks) ? value.tasks.map((item) => ({
     taskId: item.taskId,
     title: String(item.title || '建议任务'),
-    reason: String(item.reason || '建议复习或订正'),
+    reason: String(item.reason || ''),
   })) : [],
   actions: Array.isArray(value?.actions) ? value.actions.map(String) : [],
 })
@@ -31,10 +32,7 @@ const { result: selectedStudentRecommendation, busy, error, generate: generateLe
 <template>
 <section class="detail-panel ai-panel learning-recommendation-panel">
   <div class="section-head ai-recommendation-head">
-    <div>
-      <h2>AI 学习建议</h2>
-      <span>基于成绩构成、任务成绩、课程资源和薄弱知识点生成</span>
-    </div>
+    <h2>AI 学习建议</h2>
     <el-button
       type="primary"
       plain
@@ -49,28 +47,26 @@ const { result: selectedStudentRecommendation, busy, error, generate: generateLe
   <template v-if="selectedStudentRecommendation">
     <article class="recommendation-summary">
       <strong>{{ selectedStudentRecommendation.summary }}</strong>
-      <p>{{ selectedStudentRecommendation.priority }}</p>
+      <p v-if="selectedStudentRecommendation.priority">{{ selectedStudentRecommendation.priority }}</p>
     </article>
     <div v-if="selectedStudentRecommendation.weakPoints.length" class="recommendation-tags">
       <span v-for="item in selectedStudentRecommendation.weakPoints" :key="item">{{ item }}</span>
     </div>
     <div class="recommendation-grid">
-      <section>
+      <section v-if="selectedStudentRecommendation.resources.length">
         <h3>推荐资源</h3>
         <article v-for="resource in selectedStudentRecommendation.resources" :key="`${resource.resourceId || resource.title}`">
           <strong>{{ resource.title }}</strong>
-          <em>{{ resource.type || 'RESOURCE' }}</em>
-          <p>{{ resource.reason }}</p>
+          <em v-if="resource.type">{{ resource.type }}</em>
+          <p v-if="resource.reason">{{ resource.reason }}</p>
         </article>
-        <p v-if="!selectedStudentRecommendation.resources.length" class="empty-note">暂无匹配资源推荐</p>
       </section>
-      <section>
+      <section v-if="selectedStudentRecommendation.tasks.length">
         <h3>建议任务</h3>
         <article v-for="task in selectedStudentRecommendation.tasks" :key="`${task.taskId || task.title}`">
-          <strong>{{ task.title }}</strong>
-          <p>{{ task.reason }}</p>
+          <strong>{{ taskTitle(task.title) }}</strong>
+          <p v-if="task.reason">{{ task.reason }}</p>
         </article>
-        <p v-if="!selectedStudentRecommendation.tasks.length" class="empty-note">暂无任务订正建议</p>
       </section>
     </div>
     <ol v-if="selectedStudentRecommendation.actions.length" class="recommendation-actions">

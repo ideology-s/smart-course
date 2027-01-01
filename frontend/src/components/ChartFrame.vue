@@ -12,11 +12,20 @@ function draw(){
     chart.on('click',e=>{if(e.componentType==='series')emit('pick',e.dataIndex)})
   }
   chart.setOption({animation:false,color:['#07887f','#6688a7','#bf8448','#91b2af'],...props.options},true)
-  chart.resize()
 }
 watch(()=>props.options,draw,{flush:'post'})
-onMounted(()=>{observer=new ResizeObserver(draw);observer.observe(host.value!);draw()})
+onMounted(()=>{
+  if (typeof ResizeObserver !== 'undefined') {
+    observer=new ResizeObserver(()=>{
+      if (!host.value?.clientWidth || !host.value.clientHeight) return
+      if (chart) chart.resize()
+      else draw()
+    })
+    observer.observe(host.value!)
+  }
+  draw()
+})
 onBeforeUnmount(()=>{observer?.disconnect();chart?.dispose();chart=undefined})
 </script>
-<template><div ref="host" class="video-chart"/></template>
-<style scoped>.video-chart{width:100%;min-width:0;height:260px}</style>
+<template><div ref="host" class="chart-frame"/></template>
+<style scoped>.chart-frame{width:100%;min-width:0;height:260px}</style>

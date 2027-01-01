@@ -50,6 +50,7 @@ const status = ref<KnowledgeStatus | ''>('CONFIRMED')
 const allRelations = Object.keys(relationNames) as Relation[]
 const relations = ref([...allRelations])
 const page = ref(1)
+const pageSize = ref(10)
 const collapsed = ref(false)
 const expanded = ref(false)
 const workspace = ref<HTMLElement>()
@@ -149,7 +150,7 @@ async function saved(node: Node) {
   if (mode.value === 'graph') select(node)
   else {
     currentId.value = node.id
-    page.value = Math.floor(Math.max(0, rows.value.findIndex(n => n.id === node.id)) / 15) + 1
+    page.value = Math.floor(Math.max(0, rows.value.findIndex(n => n.id === node.id)) / pageSize.value) + 1
   }
 }
 function initialize() {
@@ -217,7 +218,7 @@ async function jump(type: keyof KnowledgeAssociations) {
   await router.replace({ query: {
     view: mode.value, knowledgeNodeId: id, chapter: chapterId.value, q: search.value || undefined,
     difficulty: difficulty.value || undefined, status: status.value || 'ALL', page: page.value,
-    relations: relations.value.join(','),
+    pageSize: pageSize.value, relations: relations.value.join(','),
   } })
   const name = type === 'questions' || type === 'papers' ? 'teacher-exams' : 'teacher-' + type
   await router.push({ name, query: { knowledgeNodeId: id, tab: type === 'papers' ? 'papers' : undefined } })
@@ -239,6 +240,8 @@ onMounted(async () => {
   if (typeof q.relations === 'string') relations.value = allRelations.filter(t => String(q.relations).split(',').includes(t))
   chapterId.value = catalog.value.find(c => c.id === Number(q.chapter))?.id
   page.value = Math.max(1, parseInt(String(q.page)) || 1)
+  if ([5, 10, 15, 20, 50].includes(Number(q.pageSize))) pageSize.value = Number(q.pageSize)
+  else if (q.page) pageSize.value = 15 // Earlier links used 15 rows per page.
   search.value = String(q.q || q.node || '')
   const requested = byId.value.get(Number(q.knowledgeNodeId))
   if (requested) select(requested)
@@ -283,7 +286,7 @@ onBeforeUnmount(() => {
     </header>
     <section v-if="masteryMode" class="report">
       <MasteryPanel v-if="reportClass" :class-id="reportClass" initial="graph" graph-only />
-      <el-empty v-else description="选择教学班，查看班级或学生掌握情况。" />
+      <el-empty v-else description="请选择教学班" />
     </section>
     <section v-if="course" v-show="!masteryMode" ref="workspace" class="workspace">
       <div class="sc-tools filters">
@@ -311,7 +314,7 @@ onBeforeUnmount(() => {
         <el-button v-if="expanded && mode === 'list'" @click="expanded = false">退出全屏</el-button>
       </div>
       <div v-loading="loading" class="graph-body" :class="{ 'overlay-nav': overlayNav }">
-        <div v-if="error" role="alert" class="empty">{{ error }}，请检查网络后重试。<el-button @click="refreshKnowledge">重试</el-button></div>
+        <div v-if="error" role="alert" class="empty">{{ error }}<el-button @click="refreshKnowledge">重试</el-button></div>
         <template v-else>
           <nav v-if="!collapsed" class="chapter-nav" aria-label="课程章节">
             <button :class="{ active: !chapterId }" @click="changeChapter()">全部章节<small>{{ filtered.length }}</small></button>
@@ -337,7 +340,7 @@ onBeforeUnmount(() => {
           </nav>
 
           <main class="view">
-            <NodeTable v-if="mode === 'list'" v-model:page="page" :rows="rows" :selected="currentId" :busy="busy"
+            <NodeTable v-if="mode === 'list'" v-model:page="page" v-model:page-size="pageSize" :rows="rows" :selected="currentId" :busy="busy"
               @select="select" @edit="editor = { node: $event }" @disable="disable" />
             <GraphCanvas v-else-if="rows.length || selected" :groups="groups" :course-name="course.courseName"
               :nodes="selected ? filtered : rows" :edges="edges" :selected="selected" :chapter="chapter?.title"
@@ -346,7 +349,7 @@ onBeforeUnmount(() => {
             <div v-else-if="!loading" class="empty">
               <strong>{{ nodes.length ? '没有匹配的知识点' : '暂无知识点' }}</strong>
               <el-button v-if="nodes.length" @click="reset(); status = ''">查看全部状态</el-button>
-              <span v-else>{{ course.canEdit ? '可从上方新增知识点或生成草稿。' : '请联系课程维护教师创建知识点。' }}</span>
+              <span v-else-if="!course.canEdit">请联系课程维护教师创建知识点。</span>
               <el-button v-if="expanded" @click="expanded = false">退出全屏</el-button>
             </div>
             <el-button v-if="mode === 'graph' && selected && !detailOpen" class="show-detail" @click="detailOpen = true">展开详情</el-button>

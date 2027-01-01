@@ -14,7 +14,7 @@ const relations = ref<Relation[]>(Object.keys(relationNames) as Relation[])
 function paint(metrics:MasteryMetric[]) {
   return Object.fromEntries(metrics.map(n=>{
     const tone=levels[n.stats.level]
-    const label=n.stats.average==null?tone.title:percentage(n.stats.average)+' · '+tone.title
+    const label=n.stats.average==null?tone.title:percentage(n.stats.average)+' '+tone.title
     return [n.id,{...tone,label,hint:masteryHelp(n,props.data.individual)}]
   }))
 }
@@ -56,10 +56,10 @@ onBeforeUnmount(()=>window.removeEventListener('keydown',escape))
 <template>
   <section class="mastery-graph" :class="{expanded}">
     <div class="locate">
-      <span>{{ data.individual ? data.students[0]?.name : data.className }} · {{ data.individual?'个人掌握度':'班级平均掌握度' }}</span>
+      <span>{{ data.individual ? data.students[0]?.name : data.className }}　{{ data.individual?'个人掌握度':'班级平均掌握度' }}</span>
       <el-select :model-value="focus" filterable clearable placeholder="定位知识点" @change="open">
         <el-option v-for="n in data.nodes" :key="n.id" :label="n.name" :value="n.id">
-          {{ n.name }} · {{ percentage(n.stats.average) }}
+          <span class="node-option">{{ n.name }}<span v-if="n.stats.average!=null">{{ percentage(n.stats.average) }}</span></span>
         </el-option>
       </el-select>
       <el-button v-if="selected" @click="open(selected.id)">查看表现</el-button>
@@ -76,6 +76,8 @@ onBeforeUnmount(()=>window.removeEventListener('keydown',escape))
   height:clamp(485px,60vh,720px); border:1px solid var(--kg-line); border-radius:8px; overflow:hidden; margin-top:12px; background:white; }
 .locate { display:flex; gap:12px; align-items:center; padding:9px 13px; border-bottom:1px solid var(--kg-line); font-size:14px; color:#344f5c; }
 .locate .el-select { width:220px; }
-.locate span { margin-right:auto; font-weight:600; }
+.locate > span { margin-right:auto; font-weight:600; }
+.node-option { display:flex; justify-content:space-between; gap:16px; }
+.node-option span { color:var(--el-text-color-regular); font-variant-numeric:tabular-nums; }
 .mastery-graph.expanded { position:fixed; inset:12px; height:auto; margin:0; z-index:1100; box-shadow:0 0 0 18px #edf2f3; }
 </style>

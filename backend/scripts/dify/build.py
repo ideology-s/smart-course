@@ -18,7 +18,7 @@ URL = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generate
 NAMES = {
     "graph": ("知识图谱", "核对层级、关联和先修关系"),
     "catalog": ("课程目录", "核对章节编号与知识点"),
-    "paper": ("智能组卷", "核对题型、分值和难度分布"),
+    "paper": ("智能组卷", "核对重点题量、知识点、题型、分值和难度"),
     "recommendation": ("学习建议", "检查知识点和资源来源"),
     "exam": ("简答题批改", "核对得分点与作答证据"),
     "homework": ("实验报告批改", "核验教师回复、四维分与原文"),
@@ -223,7 +223,15 @@ def main(context: str, system: str = "") -> dict:
 """
 
 
-EXAM_EXTRACT = r'''import json
+EXAM_EXTRACT = guards.STRICT_JSON + r'''def mark(value):
+    require(type(value) in (int, Decimal))
+    if type(value) is int:
+        return value
+    # Validate against the original decimal before JSON serialization can
+    # round a fractional cent to an apparently valid mark.
+    number = float(value)
+    require(Decimal(str(number)) == value and value == value.quantize(Decimal("0.01")))
+    return number
 
 
 def restore(result):
@@ -250,7 +258,11 @@ def restore(result):
         question = questions.get(question_id(point))
         if question is None:
             raise ValueError("得分点题号不存在")
-        question["gradingPoints"].append({k: v for k, v in point.items() if k != "questionId"})
+        full, score = mark(point.get("maxScore")), mark(point.get("score"))
+        require(full > 0 and 0 <= score <= full)
+        detail = {k: v for k, v in point.items() if k != "questionId"}
+        detail.update(maxScore=full, score=score)
+        question["gradingPoints"].append(detail)
     for note in rows("notes"):
         question = questions.get(question_id(note))
         kind = note.get("kind")
@@ -267,8 +279,8 @@ def main(body: str, status: int, mode: str = "standard", context: str = "") -> d
         raise ValueError("Gemini HTTP " + str(status) + "，本次不重试")
     if not body.strip():
         raise ValueError("响应正文为空，请检查 HTTP 节点是否将结果存为附件")
-    response = json.loads(body)
-    if not isinstance(response, dict) or "error" in response:
+    response = decode(body)
+    if "error" in response:
         raise ValueError("模型返回错误，未生成评分")
     candidates = response.get("candidates", [])
     if len(candidates) != 1 or candidates[0].get("finishReason") != "STOP":
@@ -277,9 +289,7 @@ def main(body: str, status: int, mode: str = "standard", context: str = "") -> d
     raw = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
     if not raw:
         raise ValueError("模型评分为空")
-    data = json.loads(raw)
-    if not isinstance(data, dict):
-        raise ValueError("模型评分结构无效")
+    data = decode(raw)
     restored = restore(data)
     if mode == "interactive":
         reply = data.get("teacherReply")
@@ -399,6 +409,9 @@ def build(scene):
             prepare = code(3, "核对四维权重和材料", x, 0, old[2]["code"], args, "context", "ready")
         elif scene == "exam":
             prepare = code(3, "核对题号与得分点", x, 0, old[1]["code"], {"context": context}, "context", "ready")
+        elif scene == "paper":
+            prepare = code(3, "核对组卷方向、班级薄弱点与候选题", x, 0, guards.paper_gate(),
+                           {"context": context}, "context", "ready")
         else:
             src = '''def main(context: str) -> dict:
     text = context.strip()

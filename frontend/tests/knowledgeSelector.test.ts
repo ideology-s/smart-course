@@ -79,6 +79,21 @@ describe('database knowledge state', () => {
 })
 
 describe('knowledge selector', () => {
+  it('hides empty selection counts and keeps the add action independent', async () => {
+    await hub.loadKnowledge()
+    const wrapper = mount(KnowledgeTagInput, { global, props: { modelValue: [] } })
+    expect(wrapper.get('.picker-meta').text()).toBe('新增知识点')
+    await wrapper.setProps({ modelValue: [13] })
+    expect(wrapper.get('.picker-meta').text()).toContain('已选 1 个')
+    await wrapper.setProps({ hideCount: true })
+    expect(wrapper.get('.picker-meta').text()).toBe('新增知识点')
+    teaching.course!.canEdit = false
+    await nextTick()
+    expect(wrapper.find('.picker-meta').exists()).toBe(false)
+    await wrapper.setProps({ modelValue: [], hideCount: false })
+    expect(wrapper.find('.picker-meta').exists()).toBe(false)
+  })
+
   it('retains cross-chapter and disabled values, filters by code and emits unique database IDs', async () => {
     await hub.loadKnowledge()
     const wrapper = mount(KnowledgeTagInput, { global, props: { chapterId: 110, modelValue: [29, 51] } })
@@ -171,8 +186,17 @@ describe('knowledge HTTP contract', () => {
     const view = mount(PaperKnowledgeCoverage, { global, props: { paperId: 21 } })
     await flushPromises()
     expect(request.get).toHaveBeenLastCalledWith('/api/papers/21/coverage')
+    expect(view.find('.coverage-details').exists()).toBe(false)
+    expect(view.get('.warning').isVisible()).toBe(true)
+    const toggle = view.get('.coverage-head button')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(view.get('.coverage-details').isVisible()).toBe(true)
     for (const label of ['2 个知识点', '章节110', '未关联有效知识点 1 题', '循环 · 3 题', '函数 · 1 题', '另存新卷']) {
       expect(view.text()).toContain(label)
     }
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(view.find('.coverage-details').exists()).toBe(false)
   })
 })

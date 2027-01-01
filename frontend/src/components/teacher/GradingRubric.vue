@@ -7,6 +7,11 @@ defineProps<{questions?:{id:number;stem:string;maxScore:number}[];scope?:boolean
 const templates=ref<Record<string,Scale>>({})
 onMounted(async()=>{try{templates.value=await read('/api/grading/templates')}catch{templates.value={}}})
 const total=computed(()=>codes.reduce((n,k)=>n+Number(model.value.weights[k]||0),0))
+function pointTotalMismatch(id:number,maxScore:number){
+  const points=model.value.points[id]
+  if(!points?.length)return false
+  return points.reduce((sum,pt)=>sum+Math.round((pt.maxScore||0)*100),0)!==Math.round(maxScore*100)
+}
 function change(template:string){
   const weights=templates.value[template]
   if(weights)model.value.weights={...weights}
@@ -23,22 +28,22 @@ function remove(id:number,i:number){
     <template v-if="!questions">
       <div class="preset"><el-select v-model="model.template" aria-label="评分模板" @change="change">
         <el-option v-for="(_,name) in templates" :key="name" :value="name"/><el-option value="自定义"/>
-      </el-select><b :class="{warn:total!==100}">权重合计 {{total}}%</b></div>
+      </el-select><b v-if="total!==100" class="warn" role="alert">权重合计 {{total}}%，应为 100%</b></div>
       <div class="weights"><label v-for="k in codes" :key="k">{{axes[k]}} %
         <el-input-number v-model="model.weights[k]" :aria-label="axes[k]+'权重'" :controls="false" :min="0" :max="100" :precision="0" @change="model.template='自定义'"/>
       </label></div>
-      <template v-if="scope"><strong>考查知识点</strong>　留空沿用任务知识点
-        <KnowledgeTagInput v-model="model.knowledgeNodeIds" compact active-only/>
+      <template v-if="scope"><strong>考查知识点</strong>
+        <KnowledgeTagInput v-model="model.knowledgeNodeIds" compact active-only hide-count placeholder="默认沿用任务知识点"/>
       </template>
     </template>
     <article v-for="q in questions" :key="q.id">
-      <header><strong>{{q.stem.slice(0,55)}} · {{q.maxScore}} 分</strong><el-button text type="primary" @click="(model.points[q.id]??=[]).push({name:'',maxScore:1})">添加得分点</el-button></header>
-      <small>不设置时按题目参考答案提出建议，各点满分之和须等于本题满分。</small>
+      <header><strong>{{q.stem.slice(0,55)}} · {{q.maxScore}} 分</strong><el-button text type="primary" title="未设置时按参考答案评阅" @click="(model.points[q.id]??=[]).push({name:'',maxScore:1})">添加得分点</el-button></header>
+      <span v-if="pointTotalMismatch(q.id,q.maxScore)" class="warn" role="alert">得分点合计应为 {{q.maxScore}} 分</span>
       <div v-for="(pt,i) in model.points[q.id]" :key="i" class="point"><el-input v-model="pt.name" maxlength="80" placeholder="得分点名称"/><el-input-number v-model="pt.maxScore" :controls="false" :min="0.01" :max="q.maxScore" :precision="2"/><el-button text @click="remove(q.id,i)">删除</el-button></div>
     </article>
     <details><summary>评分要求、参考内容与扣分说明</summary>
-      <label>评分要求<el-input type="textarea" v-model="model.requirements" maxlength="2500" placeholder="例如，解释清洗步骤与结果的关系"/></label>
-      <label>参考内容<el-input type="textarea" v-model="model.reference" maxlength="2500" placeholder="仅供评阅时对照"/></label>
+      <label>评分要求<el-input type="textarea" v-model="model.requirements" maxlength="2500"/></label>
+      <label>参考内容<el-input type="textarea" v-model="model.reference" maxlength="2500"/></label>
       <label>扣分说明<el-input type="textarea" v-model="model.deductions" maxlength="2500"/></label>
     </details>
   </section>

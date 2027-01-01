@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { taskTitle } from '../../utils/taskTitle'
 import { ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getReview, correctGrade, errorText, type ReviewRef, type ReviewData } from '../../api/gradeActions'
@@ -55,7 +56,7 @@ async function save() {
     review.value=updated
     reset()
     emit('saved')
-    ElMessage.success('更正已生效，已刷新成绩。')
+    ElMessage.success('成绩已更正')
   } catch(e){error.value=errorText(e)}
   finally{saving.value=false}
 }
@@ -67,7 +68,7 @@ async function save() {
     <div class="grade-review">
       <el-skeleton v-if="busy" :rows="5" animated />
       <template v-if="review">
-        <div class="before"><strong>{{ target?.name }} · {{ review.taskTitle }}</strong><span>当前总分 {{ review.score }} / {{ review.totalScore }}</span></div>
+        <div class="before"><strong>{{ target?.name }}　{{ taskTitle(review.taskTitle) }}</strong><span>当前总分 {{ review.score }} / {{ review.totalScore }}</span></div>
         <template v-if="review.questions?.length">
           <el-select v-model="id" aria-label="更正题目" :disabled="saving" @change="reset">
             <el-option v-for="(q,i) in review.questions" :key="q.questionId" :value="q.questionId"
@@ -81,7 +82,7 @@ async function save() {
         <div class="before"><label>原得分　{{ fmt(original) }} 分</label><label>更正为　
           <el-input-number aria-label="更正后得分" :controls="false" v-model="score" :precision="2" :disabled="saving"/> / {{ maximum }} 分
         </label></div>
-        <el-input v-model="reason" placeholder="填写更正原因（必填，记入更正历史）" maxlength="400" show-word-limit :disabled="saving"/>
+        <el-input v-model="reason" placeholder="更正原因（必填）" maxlength="400" show-word-limit :disabled="saving"/>
         <el-input v-model="comment" type="textarea" placeholder="教师评语（随更正发布）" :rows="2" maxlength="1000" :disabled="saving"/>
         <section v-if="review.history?.length">
           <h4>更正历史</h4>

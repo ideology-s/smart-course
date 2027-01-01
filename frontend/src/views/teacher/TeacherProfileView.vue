@@ -4,7 +4,7 @@ import { Check, EditPen, Key, Lock, Message, User } from '@element-plus/icons-vu
 import { ElMessage } from 'element-plus'
 import { useUserStore } from '../../stores/user'
 import { updateProfile, changePassword, sendVerificationCode } from '../../api/auth'
-import { teaching, scopedClasses as classes } from '../../stores/teaching'
+import { scopedClasses as classes } from '../../stores/teaching'
 import { uploadFile } from '../../api/resources'
 
 const userStore = useUserStore()
@@ -236,12 +236,11 @@ onMounted(() => {
                  :src="user?.avatarUrl || undefined"
                 class="user-avatar"
               >{{ (user?.username || '教师').slice(0, 1) }}</el-avatar>
-              <button class="avatar-edit-btn" type="button" aria-label="更换头像" :disabled="avatarUploading" @click="triggerAvatarUpload">
+              <button class="avatar-edit-btn" type="button" aria-label="更换头像" title="JPG、PNG，最大 5 MB" :disabled="avatarUploading" @click="triggerAvatarUpload">
                 <el-icon v-if="avatarUploading" class="is-loading"><EditPen /></el-icon>
                 <el-icon v-else><EditPen /></el-icon>
               </button>
             </div>
-            <span class="avatar-hint">JPG、PNG，最大 5 MB</span>
           </div>
 
           <div class="form-section">
@@ -250,7 +249,7 @@ onMounted(() => {
               <el-input v-model="profile.realName" class="modern-input" placeholder="请输入真实姓名" />
             </div>
             <div class="form-group">
-              <label class="form-label">工号 (不可修改)</label>
+              <label class="form-label">工号</label>
               <el-input :model-value="user?.username || ''" disabled class="modern-input" />
             </div>
             <div class="form-group">
@@ -259,7 +258,7 @@ onMounted(() => {
             </div>
             <div class="form-group">
               <label class="form-label">邮箱</label>
-              <el-input v-model="profile.email" class="modern-input" disabled placeholder="请输入邮箱" />
+              <el-input v-model="profile.email" class="modern-input" disabled placeholder="未绑定" />
             </div>
             <div class="form-group">
               <label class="form-label">院系</label>
@@ -281,14 +280,13 @@ onMounted(() => {
           </div>
         </div>
         <div v-if="classes.length === 0" class="classes-empty">
-          <p>暂无教学班，可在班级管理中创建。</p>
-
+          <p>暂无教学班</p>
         </div>
         <div v-else class="class-list">
           <div v-for="cls in classes" :key="cls.id" class="class-item">
             <div class="class-info">
               <h3>{{ cls.className }}</h3>
-              <p>{{ cls.semester }} · {{ teaching.course?.courseName }}</p>
+              <p v-if="cls.semester">{{ cls.semester }}</p>
             </div>
             <div class="class-meta">
               <span class="class-code">邀请码：{{ cls.inviteCode }}</span>
@@ -487,7 +485,6 @@ onMounted(() => {
 }
 .avatar-edit-btn:hover { transform: scale(1.1); background: var(--primary-hover); }
 
-.avatar-hint { font-size: 12px; color: var(--text-secondary); text-align: center; }
 
 .form-section {
   flex: 1;

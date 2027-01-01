@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import TablePagination from '../TablePagination.vue'
+import { useTablePage } from '../../composables/useTablePage'
+import { useListTable } from '../../composables/useListTable'
 import { computed, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { getPapers, type PaperItem } from '../../api/papers'
@@ -12,6 +15,11 @@ const emit = defineEmits<{ published: [number[]] }>()
 const router = useRouter()
 const paper = ref<PaperItem>()
 const records = ref<PublishRecord[]>([])
+const stateTypes: Record<string,'primary'|'success'|'warning'|'info'> = {
+  '进行中':'primary', '待批改':'warning', '已完成':'success', '成绩已发布':'success',
+}
+const {page,pageSize,visibleRows}=useTablePage(()=>records.value)
+useListTable(page,pageSize,records)
 const mode = ref<'form' | 'history' | 'success'>('form')
 const busy = ref(false)
 const loading = ref(false)
@@ -104,13 +112,16 @@ function view(taskId: number) {
     :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" width="min(760px,94vw)" align-center destroy-on-close append-to-body>
     <div v-if="loading" v-loading="true" style="min-height:140px"></div>
     <section v-else-if="mode === 'history'">
-      <el-table :data="records" empty-text="尚未发布考试" max-height="460">
+      <el-table class="teacher-table" ref="listTable" :data="visibleRows" empty-text="尚未发布考试" max-height="460">
         <el-table-column label="教学班 / 考试" min-width="156"><template #default="{ row }"><strong>{{ className(row.classId) }}</strong><br>{{ row.taskTitle }}</template></el-table-column>
         <el-table-column label="起止时间" width="156"><template #default="{ row }">{{ dateText(row.startAt) }}<br>{{ dateText(row.deadlineAt) }}</template></el-table-column>
-        <el-table-column label="状态" prop="state" width="104" />
-        <el-table-column label="已交 / 待批" width="100"><template #default="{row}">{{ row.submitted }} / {{ row.pending }}</template></el-table-column>
-        <el-table-column label="操作" width="98"><template #default="{row}"><el-button link type="primary" @click="view(row.taskId)">查看答卷</el-button></template></el-table-column>
+        <el-table-column label="状态" width="108" align="center">
+          <template #default="{row}"><el-tag size="small" :type="stateTypes[row.state] || 'info'">{{ row.state }}</el-tag></template>
+        </el-table-column>
+        <el-table-column label="已交 / 待批" width="100" align="center"><template #default="{row}">{{ row.submitted }} / {{ row.pending }}</template></el-table-column>
+        <el-table-column label="操作" width="106" align="center"><template #default="{row}"><el-button plain size="small" type="primary" @click="view(row.taskId)">查看答卷</el-button></template></el-table-column>
       </el-table>
+      <TablePagination v-model:current-page="page" v-model:page-size="pageSize" :total="records.length"/>
     </section>
     <section v-else-if="mode === 'success'" class="success">
       <p>{{ form.taskTitle }} 已发布至 {{ ids.length }} 个教学班。</p>
@@ -122,7 +133,7 @@ function view(taskId: number) {
         <el-form-item label="考试名称" required><el-input v-model="form.taskTitle" maxlength="160" /></el-form-item>
         <el-form-item label="考试时长（分钟）" required><el-input-number v-model="form.durationMinutes" :min="1" :max="1440" :precision="0" /></el-form-item>
         <el-form-item label="目标教学班" required class="wide">
-          <el-select v-model="form.classIds" multiple clearable filterable placeholder="选择一个或多个开放教学班">
+          <el-select v-model="form.classIds" multiple clearable filterable placeholder="开放教学班（可多选）">
             <el-option v-for="c in classChoices" :key="c.id" :label="className(c.id)" :value="c.id">{{ className(c.id) }} · {{ classLabel(c.id) }}</el-option>
           </el-select>
         </el-form-item>
@@ -144,7 +155,7 @@ function view(taskId: number) {
         <el-form-item v-if="form.counted" label="成绩构成"><el-select v-model="form.scoreComponent"><el-option v-for="c in components" :key="c" :value="c" /></el-select></el-form-item>
         <el-form-item label="考试说明" class="wide"><el-input v-model="form.description" type="textarea" :rows="2" maxlength="2000" placeholder="填写作答要求（可选）" /></el-form-item>
       </el-form>
-      <div class="notice"><span v-if="form.classIds.length">发布至 {{ form.classIds.map(className).join('、') }}。</span>个人限时或统一截止时间先到即交卷。</div>
+      <div class="notice">个人限时或考试截止时间先到即交卷。</div>
     </template>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <template #footer>

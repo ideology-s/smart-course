@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { taskTitle } from '../../utils/taskTitle'
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { teaching } from '../../stores/teaching'
@@ -36,7 +37,7 @@ async function submit() {
   error.value=''
   try {
     await publish([...targets.value],policy.value)
-    ElMessage.success('成绩已发布，学生可查看本人成绩。')
+    ElMessage.success('成绩已发布')
     open.value=false
     emit('published')
   } catch(e) { error.value=errorText(e) }
@@ -50,9 +51,9 @@ async function submit() {
     <div class="checks">
       <el-skeleton v-if="loading" :rows="4" animated />
       <template v-else-if="rows.length">
-        <el-table :data="rows" max-height="315">
+        <el-table class="teacher-table" :data="rows" max-height="315">
           <el-table-column label="教学班 / 任务" min-width="176">
-            <template #default="{row}"><strong>{{ row.taskTitle }}</strong><div>{{ className(row.classId) }}</div></template>
+            <template #default="{row}"><strong>{{ taskTitle(row.taskTitle) }}</strong><div>{{ className(row.classId) }}</div></template>
           </el-table-column>
           <el-table-column label="应参加" prop="expected" width="80" align="right"/>
           <el-table-column label="已提交" prop="submitted" width="80" align="right"/>
@@ -62,14 +63,13 @@ async function submit() {
           <el-table-column label="可发布" width="85" align="right"><template #default="{row}">{{ row.published?'已发布':row.publishable }}</template></el-table-column>
         </el-table>
         <template v-for="r in rows" :key="r.taskId">
-          <p v-if="r.problems.length" class="warn">{{ r.taskTitle }}　{{ r.problems.join('。') }}</p>
+          <p v-if="r.problems.length" class="warn">{{ taskTitle(r.taskTitle) }}　{{ r.problems.join('。') }}</p>
           <details v-if="!r.published && r.missingStudents.length">
-            <summary>{{ r.taskTitle }} · 查看 {{ r.missingStudents.length }} 名未参加学生</summary>
+            <summary>{{ taskTitle(r.taskTitle) }}　查看 {{ r.missingStudents.length }} 名未参加学生</summary>
             <p>{{ r.missingStudents.map(s=>s.name+'（'+s.studentNo+'）'+(s.assignedScore!=null?'已录入 '+s.assignedScore+' 分':'')).join('、') }}</p>
           </details>
         </template>
-        <p v-if="blocked">请先处理上述问题，再重新检查。</p>
-        <div v-else-if="omitted" class="choice">
+        <div v-if="!blocked && omitted" class="choice">
           <strong>请确认 {{ omitted }} 条缺考或缺交记录的计分方式</strong>
           <span>已有手动录入分值的记录保留原分。</span>
           <el-radio-group v-model="policy">
@@ -77,7 +77,7 @@ async function submit() {
             <el-radio value="EXEMPT">免计入本次考核</el-radio>
           </el-radio-group>
         </div>
-        <p>发布后学生可查看本人成绩与评语。已发布成绩如需更正，请在成绩管理中记录原因。</p>
+        <p>发布后学生可查看本人成绩与评语。</p>
       </template>
       <el-alert v-if="error" type="error" :title="error" :closable="false" />
     </div>

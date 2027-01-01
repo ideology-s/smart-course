@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import KnowledgeTags from '../../KnowledgeTags.vue'
+import TablePagination from '../../TablePagination.vue'
+import { useListTable } from '../../../composables/useListTable'
+import { useTablePage } from '../../../composables/useTablePage'
 import { ElMessage } from 'element-plus'
 import { createKnowledgeEdge, deleteKnowledgeEdge, type KnowledgeEdgeRecord as Edge } from '../../../api/knowledge'
 import { useCourseKnowledge } from '../../../stores/knowledgeHub'
@@ -16,17 +20,19 @@ const target = ref<number>()
 const type = ref<Relation>('PREREQUISITE')
 const validation = ref('')
 const hints = {
-  CONTAINS: '起始知识点是目标的父知识点，每个知识点只能有一个父知识点。',
-  PREREQUISITE: '起始知识点是目标的前置知识点，箭头指向后续内容。',
-  RELATED: '相关关系为双向，只需创建一次。',
+  CONTAINS: '起始为父节点，目标只能有一个父节点。',
+  PREREQUISITE: '起始为前置知识点，目标为后续知识点。',
+  RELATED: '双向关联，只需添加一次。',
 }
 const options = computed(() => nodes.value.map(n => ({
-  value: n.id, label: [n.nodeCode, n.nodeName].filter(Boolean).join(' · '),
+  value: n.id, label: [n.nodeCode, n.nodeName].filter(Boolean).join('　'),
 })))
 const rows = computed(() => edges.value.filter(e => !source.value || e.sourceNodeId === source.value || e.targetNodeId === source.value))
+const { page, pageSize, visibleRows } = useTablePage(() => rows.value)
+useListTable(page, pageSize, rows)
 function label(id: number) {
   const node = byId.value.get(id)
-  return node ? [node.nodeName, node.nodeCode].filter(Boolean).join(' · ') : '待核对 #' + id
+  return node ? [node.nodeName, node.nodeCode].filter(Boolean).join('　') : '待核对 #' + id
 }
 async function save() {
   if (busy.value || !teaching.course?.canEdit) return
@@ -85,21 +91,22 @@ function remove(edge: Edge) {
     <p v-if="validation" role="alert">{{ validation }}</p>
     <div v-if="error" role="alert">{{ error }} <el-button link type="primary" @click="refreshKnowledge">重试</el-button></div>
     <template v-else>
-      <h3>{{ source ? '与起始知识点相关的关系' : '全部关系' }}（{{ rows.length }}）</h3>
-      <el-table :data="rows" max-height="340" empty-text="暂无知识关系">
-        <el-table-column label="起始知识点" min-width="175" show-overflow-tooltip>
-          <template #default="{row}">{{ label(row.sourceNodeId) }}</template>
+      <h3>{{ source ? '起始知识点的关系' : '全部关系' }}</h3>
+      <el-table ref="listTable" class="teacher-table" :data="visibleRows" max-height="340" empty-text="暂无知识关系">
+        <el-table-column label="起始知识点" min-width="175">
+          <template #default="{row}"><KnowledgeTags :items="[label(row.sourceNodeId)]"/></template>
         </el-table-column>
-        <el-table-column label="关系" width="88">
-          <template #default="{row}">{{ relationNames[row.relationType as Relation] }}</template>
+        <el-table-column label="关系" width="88" align="center">
+          <template #default="{row}"><el-tag size="small" type="info">{{ relationNames[row.relationType as Relation] }}</el-tag></template>
         </el-table-column>
-        <el-table-column label="目标知识点" min-width="175" show-overflow-tooltip>
-          <template #default="{row}">{{ label(row.targetNodeId) }}</template>
+        <el-table-column label="目标知识点" min-width="175">
+          <template #default="{row}"><KnowledgeTags :items="[label(row.targetNodeId)]"/></template>
         </el-table-column>
-        <el-table-column label="操作" width="74">
-          <template #default="{row}"><el-button link type="danger" :disabled="busy" @click="remove(row)">删除</el-button></template>
+        <el-table-column label="操作" width="88" align="center" fixed="right">
+          <template #default="{row}"><el-button plain size="small" type="danger" :disabled="busy" @click="remove(row)">删除</el-button></template>
         </el-table-column>
       </el-table>
+      <TablePagination v-model:current-page="page" v-model:page-size="pageSize" :total="rows.length"/>
     </template>
     <template #footer><el-button :disabled="busy" @click="emit('close')">关闭</el-button></template>
   </el-dialog>

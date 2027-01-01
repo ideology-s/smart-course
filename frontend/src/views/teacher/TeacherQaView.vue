@@ -63,7 +63,7 @@ const statusMeta: Record<QaQuestionStatus, { class: string }> = {
 }
 
 function formatTime(value?: string) {
-  return value ? value.replace('T', ' ').slice(0, 16) : '暂无时间'
+  return value ? value.replace('T', ' ').slice(0, 16) : ''
 }
 
 function formatDate(value?: string) {
@@ -252,8 +252,8 @@ onMounted(loadData)
                 <span class="meta-participants" :class="meeting.status === 'IN_PROGRESS' ? '' : 'pending'">
                   <el-icon><User /></el-icon> {{ meeting.studentName || `学生 ${meeting.studentId}` }}
                 </span>
-                <span class="meta-status">
-                  状态: {{ meeting.status === 'IN_PROGRESS' ? '进行中' : meeting.status === 'SCHEDULED' ? '待开始' : '已结束' }}
+                <span v-if="meeting.status !== 'IN_PROGRESS'" class="meta-status">
+                  {{ meeting.status === 'SCHEDULED' ? '待开始' : '已结束' }}
                 </span>
               </div>
             </div>
@@ -318,10 +318,10 @@ onMounted(loadData)
                 <span class="status-chip small" :class="statusMeta[question.status].class">
                   {{ statusText[question.status] }}
                 </span>
-                <span class="q-time">{{ formatTime(question.updatedAt || question.createdAt) }}</span>
+                <span v-if="question.updatedAt || question.createdAt" class="q-time">{{ formatTime(question.updatedAt || question.createdAt) }}</span>
               </div>
               <strong class="q-title">{{ question.title }}</strong>
-              <span class="q-course">{{ question.studentName || `学生 ${question.studentId}` }} · {{ classLabel(question.classId) }}</span>
+              <span class="q-course">{{ question.studentName || `学生 ${question.studentId}` }}<template v-if="scopedClasses.length > 1"> · {{ classLabel(question.classId) }}</template></span>
             </div>
 
             <div v-if="questions.length === 0" class="empty-hint">
@@ -343,7 +343,11 @@ onMounted(loadData)
                 {{ statusText[selectedDetail.question.status] }}
               </span>
             </div>
-            <span class="detail-meta">{{ selectedDetail.question.studentName || `学生 ${selectedDetail.question.studentId}` }} · {{ classLabel(selectedDetail.question.classId) }} · {{ formatTime(selectedDetail.question.createdAt) }}</span>
+            <span class="detail-meta">
+              {{ selectedDetail.question.studentName || `学生 ${selectedDetail.question.studentId}` }}
+              <template v-if="scopedClasses.length > 1"> · {{ classLabel(selectedDetail.question.classId) }}</template>
+              <template v-if="selectedDetail.question.createdAt"> · {{ formatTime(selectedDetail.question.createdAt) }}</template>
+            </span>
             <div class="question-bubble">
               <p>{{ selectedDetail.question.content }}</p>
             </div>
@@ -411,7 +415,7 @@ onMounted(loadData)
               <el-input
                 v-model="meetingForm.topic"
                 class="modern-input"
-                placeholder="会议主题（自动填充）"
+                placeholder="会议主题"
               />
               <el-date-picker
                 v-model="meetingForm.scheduledAt"
@@ -432,11 +436,9 @@ onMounted(loadData)
               </button>
             </div>
 
-            <div class="section-divider"></div>
-
             <!-- 状态操作 -->
-            <div class="status-section">
-              <label class="section-label">状态操作</label>
+            <div v-if="selectedDetail.question.status !== 'COMPLETED' || selectedDetail.meeting" class="status-section">
+              <div class="section-divider"></div>
               <button
                 v-if="selectedDetail.question.status !== 'COMPLETED'"
                 class="action-btn ghost complete-btn"

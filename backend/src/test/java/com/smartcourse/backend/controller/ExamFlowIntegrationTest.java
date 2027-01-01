@@ -20,8 +20,13 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.context.WebApplicationContext;
 import static org.assertj.core.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @ActiveProfiles("test")
 @SpringBootTest(properties = "smart-course.catalog-editors=91")
@@ -204,7 +209,7 @@ class ExamFlowIntegrationTest {
         }
     }
 
-    @Test void correctionKeepsAnswersPublicGradeAndHistoryInSync() throws Exception {
+    private Long enrollMasteryStudent() {
         // Mastery reports join active class membership to a real student record.
         User student = new User();
         student.setUsername("mastery-correction");
@@ -216,6 +221,77 @@ class ExamFlowIntegrationTest {
         Long sid = student.getId();
         members.findByClassIdAndStudentId(classId,501L).orElseThrow().setStudentId(sid);
         refresh();
+        return sid;
+    }
+
+    @Test void getPaperWeaknessesReturnsEmptyAnalysisBeforeGradesArePublished(
+            @Autowired WebApplicationContext context) throws Exception {
+        enrollMasteryStudent();
+        MockMvcBuilders.webAppContextSetup(context).build()
+                .perform(get("/api/papers/ai-weaknesses").queryParam("classId", classId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.classId").value(classId))
+                .andExpect(jsonPath("$.data.assessedCount").value(0))
+                .andExpect(jsonPath("$.data.weakPoints").isArray())
+                .andExpect(jsonPath("$.data.weakPoints").isEmpty());
+    }
+
+    @Test void paperWeaknessesUsePublishedEvidenceAndRefreshAfterCorrection() throws Exception {
+        Long sid = enrollMasteryStudent();
+        Long taskId = publication.publish(pid, request(slot(classId))).get(0);
+        login(sid, "STUDENT");
+        var opened = exams.start(taskId);
+        var submitted = exams.save(taskId, new Save(opened.attemptId(), opened.revision(), List.of(
+                new Answer(first,"A",false), new Answer(second,"跳出",false))), true);
+        login(91, "TEACHER");
+        exams.grade(opened.attemptId(), new Grade(List.of(new Mark(second, BigDecimal.ONE, "先批阅")),
+                true, submitted.revision()));
+        var pending = mastery.paperWeaknesses(classId);
+        assertThat(pending.assessedCount()).isZero();
+        assertThat(pending.weakPoints()).isEmpty();
+
+        gradesPublisher.publish(new GradePublicationService.Request(List.of(taskId), null));
+        // Later edits to the question bank must not erase historical evidence.
+        assertThat(em.createQuery("delete from QuestionKnowledge k where k.questionId in :ids")
+                .setParameter("ids", List.of(first, second)).executeUpdate()).isPositive();
+        refresh();
+        var analysis = papers.aiWeaknesses(classId).getData();
+        assertThat(analysis.classId()).isEqualTo(classId);
+        assertThat(analysis.assessedCount()).isOne();
+        assertThat(analysis.weakPoints()).singleElement().satisfies(point -> {
+            assertThat(point.name()).isEqualTo("单元测验循环知识");
+            assertThat(point.average()).isEqualByComparingTo("53.33");
+            assertThat(point.valid()).isOne();
+            assertThat(point.weakCount()).isOne();
+            assertThat(point.small()).isTrue();
+        });
+        assertThat(json.writeValueAsString(analysis)).doesNotContain("studentId", "更正验证学生", "answerJson");
+
+        var current = reviews.review(taskId, sid);
+        reviews.correct(new GradeReviewService.Change(taskId, sid, current.version(), "复核答案",
+                second, new BigDecimal("2"), "更正得分"));
+        refresh();
+        var corrected = mastery.paperWeaknesses(classId);
+        assertThat(corrected.assessedCount()).isOne();
+        assertThat(corrected.weakPoints()).isEmpty(); // Exactly 60% is no longer weak.
+    }
+
+    @Test void paperWeaknessesRequireTheClassOwnerAndCurrentCourse() {
+        login(92, "TEACHER");
+        assertThatThrownBy(() -> papers.aiWeaknesses(classId)).isInstanceOf(BusinessException.class)
+                .extracting("code").isEqualTo(403);
+        login(501, "STUDENT");
+        assertThatThrownBy(() -> papers.aiWeaknesses(classId)).isInstanceOf(BusinessException.class)
+                .extracting("code").isEqualTo(403);
+        login(91, "TEACHER");
+        classes.findById(classId).orElseThrow().setCourseId(course.courseId() + 1);
+        assertThatThrownBy(() -> papers.aiWeaknesses(classId)).isInstanceOf(BusinessException.class)
+                .extracting("code").isEqualTo(403);
+    }
+
+    @Test void correctionKeepsAnswersPublicGradeAndHistoryInSync() throws Exception {
+        Long sid = enrollMasteryStudent();
         Long taskId=publication.publish(pid,request(slot(classId))).get(0);
         login(sid,"STUDENT");
         var opened=exams.start(taskId);
@@ -269,6 +345,29 @@ class ExamFlowIntegrationTest {
                 .setParameter("id",first).executeUpdate()).isPositive();
         refresh();
         assertMastery(taskId,sid,"83.33");
+        var classScope = new KnowledgeMasteryService.Scope(classId,null,taskId);
+        var topic = mastery.dashboard(classScope).nodes().stream().filter(n -> n.stats().valid()>0).findFirst().orElseThrow();
+        var teacherDetail = mastery.detail(classScope,topic.id());
+        assertThat(teacherDetail.questions()).filteredOn(q -> q.questionId()==first).singleElement().satisfies(q -> {
+            assertThat(q.stem()).isEqualTo("选择循环表达式");
+            assertThat(q.questionType()).isEqualTo("SINGLE");
+            assertThat(q.questionScore()).isEqualByComparingTo("7");
+            assertThat(q.difficulty()).isEqualTo("EASY");
+            assertThat(q.optionsJson()).contains("for","print");
+            assertThat(q.answerJson()).contains("A");
+            assertThat(q.analysis()).isEqualTo("客观解析");
+        });
+        assertThat(teacherDetail.relatedQuestions()).singleElement().satisfies(q -> {
+            assertThat(q.id()).isEqualTo(second);
+            assertThat(q.name()).isEqualTo("如何退出循环");
+            assertThat(q.questionType()).isEqualTo("SHORT");
+            assertThat(q.questionScore()).isEqualByComparingTo("10");
+            assertThat(q.answerJson()).contains("break");
+            assertThat(q.analysis()).isEqualTo("主观评分要点");
+        });
+        var individual = mastery.detail(new KnowledgeMasteryService.Scope(classId,sid,taskId),topic.id());
+        assertThat(individual.relatedQuestions()).isEmpty();
+        assertThat(json.writeValueAsString(individual)).doesNotContain("answerJson","analysis","主观评分要点","客观解析");
         login(sid,"STUDENT");
         var own = new KnowledgeMasteryService.Scope(classId,null,taskId);
         var node = mastery.dashboard(own).nodes().stream().filter(n -> n.stats().valid()>0).findFirst().orElseThrow();
@@ -276,7 +375,7 @@ class ExamFlowIntegrationTest {
         assertThat(detail.relatedQuestions()).isEmpty();
         assertThat(detail.answers()).hasSize(2).allMatch(a -> a.evidence().equals("PUBLICATION"));
         assertThat(json.writeValueAsString(detail)).contains("选择循环表达式")
-                .doesNotContain("变更后的题干","answerJson","主观评分要点","客观解析");
+                .doesNotContain("变更后的题干","answerJson","analysis","主观评分要点","客观解析");
         assertThatThrownBy(()->mastery.dashboard(new KnowledgeMasteryService.Scope(classId,sid+1,taskId)))
                 .isInstanceOf(BusinessException.class);
         assertThatThrownBy(()->mastery.matrix(own,null,null,1,12)).isInstanceOf(BusinessException.class);

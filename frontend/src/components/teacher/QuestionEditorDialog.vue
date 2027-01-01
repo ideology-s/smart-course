@@ -44,11 +44,12 @@ async function save() {
 <template>
   <el-dialog :model-value="true" :title="question ? '编辑题目' : '新增题目'" width="900px" :close-on-click-modal="false"
     align-center style="margin-block:auto" :close-on-press-escape="!busy" :show-close="!busy" @close="emit('close')">
-    <div class="type-buttons sc-tools">
-      <el-button v-for="(code, key) in backendTypes" :key="code" :type="form.type === key ? 'primary' : 'default'"
-        :aria-pressed="form.type === key" @click="changeType(key)">{{ typeLabels[code] }}</el-button>
-    </div>
     <el-form label-position="top" class="edit-form" :disabled="busy" @submit.prevent>
+      <el-form-item label="题型">
+        <el-radio-group :model-value="form.type" @change="changeType($event as QuestionType)">
+          <el-radio-button v-for="(code,key) in backendTypes" :key="code" :value="key">{{ typeLabels[code] }}</el-radio-button>
+        </el-radio-group>
+      </el-form-item>
       <QuestionEditorFields :type="form.type" :existing-chapter="!!question?.catalogNodeId" v-model:chapter="form.catalogNodeId" v-model:knowledge-node-ids="form.knowledgeNodeIds"
         v-model:stem="form.stem" v-model:difficulty="form.difficulty" v-model:score="form.score"
         v-model:options="form.options" v-model:answer-choices="form.answerChoices" v-model:fill-answers="form.fillAnswers"
@@ -58,10 +59,10 @@ async function save() {
     <template #footer>
       <div class="sc-head">
         <span v-if="problem" role="alert">{{ problem }}</span>
-        <span v-else class="sc-secondary">{{ compose ? '保存到个人题库并加入本卷' : '组卷时可另设分值' }}</span>
         <div class="sc-tools">
           <el-button :disabled="busy" @click="emit('close')">取消</el-button>
-          <el-button type="primary" :loading="busy" @click="save">{{ compose ? '保存题目' : question ? '保存' : '创建' }}</el-button>
+          <el-button type="primary" :loading="busy" :title="compose ? '保存到个人题库并加入本卷' : undefined"
+            @click="save">{{ compose ? '保存并加入本卷' : question ? '保存' : '创建' }}</el-button>
         </div>
       </div>
     </template>
@@ -69,7 +70,8 @@ async function save() {
 </template>
 
 <style scoped>
-.type-buttons { border-block: 1px solid #e2ebea; padding: 14px 8px; }
-.edit-form { padding: 18px 8px 4px; }
+.edit-form { padding: 0 6px; }
+.sc-tools { margin-left: auto; }
+.edit-form :deep(.el-form-item__label) { line-height:20px; margin-bottom:6px; }
 [role="alert"] { color: #af382f; }
 </style>

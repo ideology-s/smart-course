@@ -1,10 +1,13 @@
 <script setup lang="ts">
+import { taskTitle } from '../../utils/taskTitle'
 import { publishExam } from '../../api/examSessions'
 import { publicationId, examError } from '../../utils/examSession'
 import { computed, inject, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import type { UploadFile } from 'element-plus'
+import TablePagination from '../../components/TablePagination.vue'
+import KnowledgeTags from '../../components/KnowledgeTags.vue'
+import { useContentWidth } from '../../composables/useContentWidth'
+import type { TagProps, UploadFile } from 'element-plus'
 import { teaching, scopedClasses } from '../../stores/teaching'
 import { useUserStore } from '../../stores/user'
 import {
@@ -39,7 +42,7 @@ import { changedKnowledgeIds, chapterTitle, matchesKnowledge, parseKnowledgeIds,
 
 const userStore = useUserStore()
 const { validKnowledge, knowledgeNames, loadKnowledge } = useCourseKnowledge()
-const classLabel = (cls: TeachingClass) => [cls.className, cls.semester].filter(Boolean).join(' · ')
+const classLabel = (cls: TeachingClass) => [cls.className, cls.semester].filter(Boolean).join('　')
 const savingTask = ref(false)
 const classes = computed(() => teaching.classes)
 const chapterNodes = computed(() => teaching.course?.catalogNodes ?? [])
@@ -110,18 +113,18 @@ interface TaskItem {
 
 const taskTypes = ['homework', 'exam', 'video', 'reading', 'checkin'] as const
 const typeLabels: Record<TaskType, string> = {
-  homework: '作业上传', exam: '测验考试', video: '视频阅读', reading: '文件阅读', checkin: '签到',
+  homework: '作业', exam: '考试', video: '视频学习', reading: '阅读', checkin: '签到',
 }
 
 const typeLabel = (type: TaskType) => typeLabels[type]
 
-const statusMeta: Record<TaskStatus, { label: string; className: string }> = {
-  draft: { label: '待进行', className: 'status-draft' },
-  published: { label: '进行中', className: 'status-published' },
-  ending: { label: '进行中', className: 'status-published' },
-  grading: { label: '待批改', className: 'status-grading' },
-  reviewed: { label: '待发布', className: 'status-reviewed' },
-  ended: { label: '已完成', className: 'status-ended' },
+const statusMeta: Record<TaskStatus, { label: string; type: TagProps['type'] }> = {
+  draft: { label: '待进行', type: 'info' },
+  published: { label: '进行中', type: 'primary' },
+  ending: { label: '进行中', type: 'primary' },
+  grading: { label: '待批改', type: 'warning' },
+  reviewed: { label: '待发布', type: 'warning' },
+  ended: { label: '已完成', type: 'success' },
 }
 
 const statusOptions: Array<{ label: string; value: TaskStatus | '全部' }> = [
@@ -395,6 +398,8 @@ const publishDialogVisible = ref(false)
 const activeTask = ref<TaskItem | null>(null)
 const selectedTasks = ref<TaskItem[]>([])
 const taskTable = ref<{ clearSelection(): void; setScrollTop(top: number): void }>()
+const pageWidth = useContentWidth('taskPage')
+const compactTable = computed(() => pageWidth.value > 0 && pageWidth.value < (teaching.classId ? 1220 : 1410))
 const composeMode = ref<ComposeMode>('create')
 const taskFormSyncing = ref(false)
 
@@ -466,6 +471,10 @@ const getTaskTotalScore = () => taskForm.type === 'exam' ? selectedPaperTotalSco
 const classPublishOptions = computed(() => classes.value.filter(cls => cls.status !== 'ARCHIVED' || cls.id === activeTask.value?.classId))
 const composeDialogTitle = computed(() => composeMode.value === 'create' ? '发布任务' : composeMode.value === 'detail' ? '任务详情' : '修改任务')
 const isTaskReadOnly = computed(() => composeMode.value === 'detail')
+const taskName = computed({
+  get: () => isTaskReadOnly.value ? taskTitle(taskForm.title) : taskForm.title,
+  set: (title: string) => { taskForm.title = title },
+})
 
 
 const showTeacherToast = inject<(message: string) => void>('showTeacherToast')
@@ -538,7 +547,6 @@ const handleTaskUploadChange = (uploadFile: UploadFile, field: 'uploadName' | 'h
   taskUploadFile.value = rawFile
   taskForm[field] = rawFile.name
   taskForm.resourceMode = 'upload'
-  showTeacherToast?.('已选择本地文件')
 }
 
 const clearTaskUploadFile = () => {
@@ -547,14 +555,11 @@ const clearTaskUploadFile = () => {
 
 const handleTaskResourceUploadChange = (uploadFile: UploadFile) => handleTaskUploadChange(uploadFile, 'uploadName')
 const handleTaskHomeworkUploadChange = (uploadFile: UploadFile) => handleTaskUploadChange(uploadFile, 'homeworkAttachment')
-const getResourceKnowledgeText = (ids: number[]) => knowledgeNames(ids).join('、') || '暂无关联知识点'
+const getResourceKnowledgeText = (ids: number[]) => knowledgeNames(ids).join('、')
 const getDefaultTitle = () => {
   const scope = taskForm.catalogNodeId ? chapterTitle(taskForm.catalogNodeId) : ''
-  if (taskForm.type === 'checkin') return `${scope}签到`
-  if (taskForm.type === 'reading') return `${scope}文件阅读`
-  if (taskForm.type === 'video') return `${scope}视频阅读`
-  if (taskForm.type === 'exam') return `${scope}测验考试`
-  return `${scope}作业上传`
+  const names = { checkin: '课堂签到', reading: '阅读任务', video: '视频学习', exam: '考试', homework: '作业' }
+  return [scope, names[taskForm.type]].filter(Boolean).join(' ')
 }
 
 const resetTypeFields = () => {
@@ -672,7 +677,7 @@ const groupedTasks = computed(() => {
   const keyword = searchKeyword.value.trim().toLowerCase()
   const groups: Record<TaskType, TaskItem[]> = { homework: [], exam: [], video: [], reading: [], checkin: [] }
   for (const task of tasks.value) {
-    const matchesKeyword = !keyword || [task.title, task.chapter, task.related]
+    const matchesKeyword = !keyword || [task.title, taskTitle(task.title), task.chapter, task.related]
       .some(value => value.toLowerCase().includes(keyword))
     const matchesStatus = selectedStatus.value === '全部'
       || (selectedStatus.value === 'published' ? task.status === 'published' || task.status === 'ending' : task.status === selectedStatus.value)
@@ -1108,7 +1113,7 @@ const batchDeleteTasks = async () => {
 </script>
 
 <template>
-  <div class="task-page">
+  <div ref="taskPage" class="task-page">
     <h1 class="page-title">任务中心</h1>
 
     <KnowledgeScopeHint v-if="route.query.knowledgeNodeId && selectedKnowledge.length" />
@@ -1163,8 +1168,8 @@ const batchDeleteTasks = async () => {
 
       <el-table
         ref="taskTable"
-        class="task-table"
-        height="100%"
+        class="teacher-table task-table"
+        :max-height="pageSize > 10 ? '75vh' : undefined"
         scrollbar-always-on
         :data="pagedTasks"
         row-key="id"
@@ -1175,19 +1180,25 @@ const batchDeleteTasks = async () => {
         <el-table-column label="任务名称" min-width="156">
           <template #default="{ row }">
             <div class="task-title-cell">
-              <strong>{{ row.title }}</strong>
-              <span v-if="row.related && row.related !== row.title" :title="row.related">{{ row.related }}</span>
-              <details v-if="associatedKnowledge(row).length">
-                <summary>{{ associatedKnowledge(row).length }} 个知识点</summary>
-                {{ knowledgeNames(associatedKnowledge(row)).join('、') }}
-              </details>
+              <strong>{{ taskTitle(row.title) }}</strong>
+              <span v-if="row.related && taskTitle(row.related) !== taskTitle(row.title)" :title="taskTitle(row.related)">{{ taskTitle(row.related) }}</span>
+              <span v-if="compactTable && !teaching.classId" :title="row.className">{{ row.className }}</span>
+              <div v-if="compactTable" class="task-meta">
+                <el-tag v-if="selectedType === '全部'" size="small">{{ typeLabel(row.type) }}</el-tag>
+                <el-tag size="small" :type="row.scoreEnabled ? 'success' : 'info'">{{ row.scoreEnabled ? '计入总评' : '不计入总评' }}</el-tag>
+              </div>
             </div>
           </template>
         </el-table-column>
-        <el-table-column v-if="selectedType === '全部'" label="类型" width="82" align="center">
-          <template #default="{ row }">{{ typeLabel(row.type) }}</template>
+        <el-table-column v-if="!compactTable && selectedType === '全部'" label="类型" width="82" align="center">
+          <template #default="{ row }"><el-tag size="small">{{ typeLabel(row.type) }}</el-tag></template>
         </el-table-column>
-        <el-table-column v-if="!teaching.classId" prop="className" label="教学班 · 学期" min-width="190" show-overflow-tooltip />
+        <el-table-column v-if="!compactTable && !teaching.classId" prop="className" label="教学班 / 学期" min-width="190" show-overflow-tooltip />
+        <el-table-column label="知识点" min-width="158">
+          <template #default="{ row }">
+            <KnowledgeTags :items="knowledgeNames(associatedKnowledge(row))" />
+          </template>
+        </el-table-column>
         <el-table-column label="起止时间" width="184">
           <template #default="{ row }">
             <div class="task-time">{{ row.startTime || '待设置' }}</div>
@@ -1196,10 +1207,10 @@ const batchDeleteTasks = async () => {
         </el-table-column>
         <el-table-column label="状态" width="90" align="center">
           <template #default="{ row }">
-            <span class="status-tag" :class="getStatusMeta(row.status).className">{{ getStatusMeta(row.status).label }}</span>
+            <el-tag size="small" :type="getStatusMeta(row.status).type">{{ getStatusMeta(row.status).label }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="完成率" min-width="130">
+        <el-table-column label="完成率" min-width="112">
           <template #default="{ row }">
             <span v-if="row.statsUnavailable">统计暂不可用</span>
             <div v-else class="progress-cell">
@@ -1208,12 +1219,12 @@ const batchDeleteTasks = async () => {
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="是否计分" width="90" align="center">
+        <el-table-column v-if="!compactTable" label="是否计分" width="100" align="center">
           <template #default="{ row }">
-            <span class="grade-publish-tag" :class="row.scoreEnabled ? 'is-counted' : 'is-not-counted'">{{ row.scoreEnabled ? '计入总评' : '不计入总评' }}</span>
+            <el-tag size="small" :type="row.scoreEnabled ? 'success' : 'info'">{{ row.scoreEnabled ? '计入总评' : '不计入总评' }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="244" align="center" fixed="right">
+        <el-table-column label="操作" width="240" align="center" fixed="right">
           <template #default="{ row }">
             <div class="table-actions">
               <el-button plain type="primary" size="small" @click="viewTask(row)">查看</el-button>
@@ -1227,7 +1238,7 @@ const batchDeleteTasks = async () => {
               <el-button v-else-if="row.gradePublished" plain type="primary" size="small" :icon="Promotion" disabled>已发布</el-button>
               <el-button v-else plain type="primary" size="small" :icon="Promotion" disabled title="完成批改后可发布">发布成绩</el-button>
               <el-button v-if="row.type !== 'exam'" plain type="danger" size="small" @click="confirmDanger(
-                `确认删除任务“${row.title}”吗？删除后无法恢复。`,
+                `确认删除任务“${taskTitle(row.title)}”吗？删除后无法恢复。`,
                 () => deleteTask(row),
                 '删除任务',
               )">删除</el-button>
@@ -1236,19 +1247,7 @@ const batchDeleteTasks = async () => {
         </el-table-column>
       </el-table>
 
-      <div class="task-pagination">
-        <span class="total-text">共 {{ filteredTasks.length }} 条</span>
-        <el-config-provider :locale="zhCn">
-          <el-pagination
-            v-model:current-page="currentPage"
-            v-model:page-size="pageSize"
-            background
-            layout="sizes, prev, pager, next, jumper"
-            :total="filteredTasks.length"
-            :page-sizes="[5, 10, 20, 50]"
-          />
-        </el-config-provider>
-      </div>
+      <TablePagination class="list-footer task-pagination" v-model:current-page="currentPage" v-model:page-size="pageSize" :total="filteredTasks.length" />
     </el-card>
 
     <el-dialog v-model="publishDialogVisible" :title="composeDialogTitle" width="980px" class="task-dialog task-compose-dialog">
@@ -1262,7 +1261,7 @@ const batchDeleteTasks = async () => {
           </div>
           <div class="task-scope-field">
             <span>目标教学班</span>
-            <el-select v-model="taskForm.classIds" multiple collapse-tags collapse-tags-tooltip filterable :disabled="composeMode !== 'create'" placeholder="请选择一个或多个教学班">
+            <el-select v-model="taskForm.classIds" multiple collapse-tags collapse-tags-tooltip filterable :disabled="composeMode !== 'create'" placeholder="选择教学班">
               <el-option v-for="option in classPublishOptions" :key="option.id" :label="classLabel(option)" :value="option.id" />
             </el-select>
           </div>
@@ -1270,9 +1269,6 @@ const batchDeleteTasks = async () => {
         <section class="task-knowledge-panel">
           <div>
             <strong>关联知识点</strong>
-            <span v-if="!isTaskReadOnly && ['exam', 'reading', 'video'].includes(taskForm.type)">
-              {{ manualKnowledge ? '已手动调整' : '来自试卷或资源，可修改' }}
-            </span>
             <el-button v-if="!isTaskReadOnly && manualKnowledge && suggestedKnowledge.length" link type="primary"
               @click="appendSuggestions">追加来源知识点</el-button>
           </div>
@@ -1280,11 +1276,11 @@ const batchDeleteTasks = async () => {
             :disabled="isTaskReadOnly" @update:model-value="setKnowledge" />
         </section>
         <el-tabs v-model="taskForm.type" class="task-type-tabs">
-          <el-tab-pane label="签到" name="checkin">
+          <el-tab-pane :label="typeLabels.checkin" name="checkin">
             <section class="task-tab-panel">
               <div class="task-form-grid compact-grid">
                 <label>任务名称</label>
-                <el-input v-model="taskForm.title" placeholder="请输入签到任务名称" />
+                <el-input v-model="taskName" aria-label="任务名称" />
                 <label>开始时间</label>
                 <el-date-picker v-model="checkinStartDateTime" type="datetime" format="YYYY年M月D日 HH:mm:ss" value-format="YYYY-MM-DD HH:mm:ss" placeholder="选择签到开始时间" class="task-time-picker" />
                 <label>限时多久</label>
@@ -1294,15 +1290,14 @@ const batchDeleteTasks = async () => {
                 </div>
                 <label>限制地点</label>
                 <div class="switch-field-row">
-                  <el-switch v-model="taskForm.restrictLocation" active-text="限制" inactive-text="不限制" />
+                  <el-switch v-model="taskForm.restrictLocation" aria-label="限制地点" />
                   <el-input v-if="taskForm.restrictLocation" v-model="taskForm.checkinLocation" placeholder="填写签到地点或范围" />
                 </div>
               </div>
               <div class="inline-score-panel">
-                <strong>计分设置</strong>
                 <div class="score-inline-grid">
                   <span>计入成绩</span>
-                  <el-switch v-model="taskForm.scoreEnabled" active-text="计入" inactive-text="不计入" />
+                  <el-switch v-model="taskForm.scoreEnabled" aria-label="计入成绩" />
                   <span v-if="taskForm.scoreEnabled">成绩构成</span>
                   <el-select v-if="taskForm.scoreEnabled" v-model="taskForm.scoreComponent" placeholder="选择成绩构成">
                     <el-option v-for="option in gradeComponentOptions" :key="option" :label="option" :value="option" />
@@ -1314,11 +1309,11 @@ const batchDeleteTasks = async () => {
             </section>
           </el-tab-pane>
 
-          <el-tab-pane label="文件阅读" name="reading">
+          <el-tab-pane :label="typeLabels.reading" name="reading">
             <section class="task-tab-panel">
               <div class="task-form-grid">
                 <label>任务名称</label>
-                <el-input v-model="taskForm.title" placeholder="请输入文件阅读任务名称" />
+                <el-input v-model="taskName" aria-label="任务名称" />
                 <label>起止时间</label>
                 <div class="time-range-line">
                   <el-date-picker v-model="taskStartDateTime" type="datetime" format="YYYY年M月D日 HH:mm:ss" value-format="YYYY-MM-DD HH:mm:ss" placeholder="开始时间" class="task-time-picker" />
@@ -1327,9 +1322,8 @@ const batchDeleteTasks = async () => {
                 </div>
               </div>
               <div class="inline-score-panel">
-                <strong>计分设置</strong>
                 <div class="score-inline-grid">
-                  <span>计入成绩</span><el-switch v-model="taskForm.scoreEnabled" active-text="计入" inactive-text="不计入" />
+                  <span>计入成绩</span><el-switch v-model="taskForm.scoreEnabled" aria-label="计入成绩" />
                   <span v-if="taskForm.scoreEnabled">成绩构成</span><el-select v-if="taskForm.scoreEnabled" v-model="taskForm.scoreComponent" placeholder="选择成绩构成"><el-option v-for="option in gradeComponentOptions" :key="option" :label="option" :value="option" /></el-select>
                   <span>满分</span><el-input v-model.number="taskForm.maxScore" inputmode="numeric" class="plain-number-input" placeholder="请输入满分" />
                 </div>
@@ -1343,18 +1337,18 @@ const batchDeleteTasks = async () => {
                   <el-input v-model="taskForm.resourceKeyword" placeholder="检索文件名 / 教学班 / 知识点" :prefix-icon="Search" clearable />
                   <el-checkbox-group v-model="taskForm.resourceIds" class="resource-mini-list">
                     <el-checkbox v-for="resource in filteredResourceList" :key="resource.id" :label="resource.id" class="resource-mini-item" :value="resource.id">
-                      <strong>{{ resource.title }}</strong><span>{{ [resource.sourceClass, getResourceKnowledgeText(resource.knowledgeNodeIds)].filter(Boolean).join(' · ') }}</span>
+                      <strong>{{ resource.title }}</strong><span>{{ [resource.sourceClass, getResourceKnowledgeText(resource.knowledgeNodeIds)].filter(Boolean).join('　') }}</span>
                     </el-checkbox>
                   </el-checkbox-group>
                   <div v-if="!filteredResourceList.length" class="resource-empty-state">本章暂无匹配资源</div>
                 </div>
-                <el-upload v-else class="task-upload-uploader" drag :auto-upload="false" :limit="1" :show-file-list="false" :on-change="handleTaskResourceUploadChange"><div class="task-upload-drop"><el-icon><Upload /></el-icon><strong>{{ taskForm.uploadName || '拖拽文件到此处，或点击上传' }}</strong><span>支持 PDF / Word / PPT 等文档</span></div></el-upload>
+                <el-upload v-else class="task-upload-uploader" drag :auto-upload="false" :limit="1" :show-file-list="false" :on-change="handleTaskResourceUploadChange"><div class="task-upload-drop"><el-icon><Upload /></el-icon><strong>{{ taskForm.uploadName || '点击或拖入文档' }}</strong></div></el-upload>
                 <div class="task-form-grid single-row"><label>完成时长</label><div class="suffix-input-row"><el-input v-model.number="taskForm.completionDuration" inputmode="numeric" class="plain-number-input" placeholder="例如 60" /><el-select v-model="taskForm.completionDurationUnit" class="duration-unit-select"><el-option label="秒" value="秒" /><el-option label="分钟" value="分钟" /></el-select></div></div>
               </div>
             </section>
           </el-tab-pane>
 
-          <el-tab-pane label="视频阅读" name="video">
+          <el-tab-pane :label="typeLabels.video" name="video">
             <el-form-item v-if="composeMode==='create'" label="完成要求">
               <el-input-number v-model="videoThreshold" :min="1" :max="100" :precision="0" />
               <span>　%　所有视频达标后自动提交</span>
@@ -1362,7 +1356,7 @@ const batchDeleteTasks = async () => {
             <section class="task-tab-panel">
               <div class="task-form-grid">
                 <label>任务名称</label>
-                <el-input v-model="taskForm.title" placeholder="请输入视频阅读任务名称" />
+                <el-input v-model="taskName" aria-label="任务名称" />
                 <label>起止时间</label>
                 <div class="time-range-line">
                   <el-date-picker v-model="taskStartDateTime" type="datetime" format="YYYY年M月D日 HH:mm:ss" value-format="YYYY-MM-DD HH:mm:ss" placeholder="开始时间" class="task-time-picker" />
@@ -1370,21 +1364,21 @@ const batchDeleteTasks = async () => {
                   <el-date-picker v-model="taskEndDateTime" type="datetime" format="YYYY年M月D日 HH:mm:ss" value-format="YYYY-MM-DD HH:mm:ss" placeholder="截止时间" class="task-time-picker" />
                 </div>
               </div>
-              <div class="inline-score-panel"><strong>计分设置</strong><div class="score-inline-grid"><span>计入成绩</span><el-switch v-model="taskForm.scoreEnabled" active-text="计入" inactive-text="不计入" /><span v-if="taskForm.scoreEnabled">成绩构成</span><el-select v-if="taskForm.scoreEnabled" v-model="taskForm.scoreComponent" placeholder="选择成绩构成"><el-option v-for="option in gradeComponentOptions" :key="option" :label="option" :value="option" /></el-select><span>满分</span><el-input v-model.number="taskForm.maxScore" inputmode="numeric" class="plain-number-input" placeholder="请输入满分" /></div></div>
+              <div class="inline-score-panel"><div class="score-inline-grid"><span>计入成绩</span><el-switch v-model="taskForm.scoreEnabled" aria-label="计入成绩" /><span v-if="taskForm.scoreEnabled">成绩构成</span><el-select v-if="taskForm.scoreEnabled" v-model="taskForm.scoreComponent" placeholder="选择成绩构成"><el-option v-for="option in gradeComponentOptions" :key="option" :label="option" :value="option" /></el-select><span>满分</span><el-input v-model.number="taskForm.maxScore" inputmode="numeric" class="plain-number-input" placeholder="请输入满分" /></div></div>
               <div class="task-upload-section">
                 <div class="upload-section-head"><strong>资源上传</strong><div class="resource-mode-switch"><button type="button" :class="{ active: taskForm.resourceMode === 'center' }" @click="taskForm.resourceMode = 'center'">教学资源</button><button type="button" :class="{ active: taskForm.resourceMode === 'upload' }" @click="taskForm.resourceMode = 'upload'">手动上传</button></div></div>
-                <div v-if="taskForm.resourceMode === 'center'" class="resource-select-panel"><el-input v-model="taskForm.resourceKeyword" placeholder="检索文件名 / 教学班 / 知识点" :prefix-icon="Search" clearable /><el-checkbox-group v-model="taskForm.resourceIds" class="resource-mini-list"><el-checkbox v-for="resource in filteredResourceList" :key="resource.id" :label="resource.id" class="resource-mini-item" :value="resource.id"><strong>{{ resource.title }}</strong><span>{{ [resource.sourceClass, getResourceKnowledgeText(resource.knowledgeNodeIds)].filter(Boolean).join(' · ') }}</span></el-checkbox></el-checkbox-group><div v-if="!filteredResourceList.length" class="resource-empty-state">本章暂无匹配资源</div></div>
-                <el-upload v-else class="task-upload-uploader" drag :auto-upload="false" :limit="1" :show-file-list="false" :on-change="handleTaskResourceUploadChange"><div class="task-upload-drop"><el-icon><Upload /></el-icon><strong>{{ taskForm.uploadName || '拖拽视频到此处，或点击上传' }}</strong><span>支持 MP4 / MOV 等视频文件</span></div></el-upload>
+                <div v-if="taskForm.resourceMode === 'center'" class="resource-select-panel"><el-input v-model="taskForm.resourceKeyword" placeholder="检索文件名 / 教学班 / 知识点" :prefix-icon="Search" clearable /><el-checkbox-group v-model="taskForm.resourceIds" class="resource-mini-list"><el-checkbox v-for="resource in filteredResourceList" :key="resource.id" :label="resource.id" class="resource-mini-item" :value="resource.id"><strong>{{ resource.title }}</strong><span>{{ [resource.sourceClass, getResourceKnowledgeText(resource.knowledgeNodeIds)].filter(Boolean).join('　') }}</span></el-checkbox></el-checkbox-group><div v-if="!filteredResourceList.length" class="resource-empty-state">本章暂无匹配资源</div></div>
+                <el-upload v-else class="task-upload-uploader" drag :auto-upload="false" :limit="1" :show-file-list="false" :on-change="handleTaskResourceUploadChange"><div class="task-upload-drop"><el-icon><Upload /></el-icon><strong>{{ taskForm.uploadName || '点击或拖入视频' }}</strong></div></el-upload>
                 <div class="task-form-grid single-row"><label>观看要求</label><div class="switch-field-row"><el-switch v-model="taskForm.requireFullWatch" /><span>{{ taskForm.requireFullWatch ? '要求完整观看' : '按累计时长完成' }}</span><template v-if="!taskForm.requireFullWatch"><el-input v-model.number="taskForm.completionDuration" inputmode="numeric" class="plain-number-input mini-input" placeholder="例如 5" /><el-select v-model="taskForm.completionDurationUnit" class="duration-unit-select"><el-option label="分钟" value="分钟" /><el-option label="秒" value="秒" /></el-select></template></div></div>
               </div>
             </section>
           </el-tab-pane>
 
-          <el-tab-pane label="测验考试" name="exam">
+          <el-tab-pane :label="typeLabels.exam" name="exam">
             <section class="task-tab-panel">
               <div class="task-form-grid">
                 <label>任务名称</label>
-                <el-input v-model="taskForm.title" placeholder="请输入测验考试任务名称" />
+                <el-input v-model="taskName" aria-label="任务名称" />
                 <label>起止时间</label>
                 <div class="time-range-line">
                   <el-date-picker v-model="taskStartDateTime" type="datetime" format="YYYY年M月D日 HH:mm:ss" value-format="YYYY-MM-DD HH:mm:ss" placeholder="开始时间" class="task-time-picker" />
@@ -1393,9 +1387,8 @@ const batchDeleteTasks = async () => {
                 </div>
               </div>
               <div class="inline-score-panel">
-                <strong>计分设置</strong>
                 <div class="score-inline-grid">
-                  <span>计入成绩</span><el-switch v-model="taskForm.scoreEnabled" active-text="计入" inactive-text="不计入" />
+                  <span>计入成绩</span><el-switch v-model="taskForm.scoreEnabled" aria-label="计入成绩" />
                   <span v-if="taskForm.scoreEnabled">成绩构成</span><el-select v-if="taskForm.scoreEnabled" v-model="taskForm.scoreComponent" placeholder="选择成绩构成"><el-option v-for="option in gradeComponentOptions" :key="option" :label="option" :value="option" /></el-select>
                 </div>
               </div>
@@ -1403,32 +1396,29 @@ const batchDeleteTasks = async () => {
               <div class="task-paper-section">
                 <div class="upload-section-head"><strong>试卷</strong><div class="resource-mode-switch"><button type="button" :class="{ active: taskForm.paperMode === 'existing' }" @click="taskForm.paperMode = 'existing'">已有试卷</button><button type="button" :class="{ active: taskForm.paperMode === 'new' }" @click="taskForm.paperMode = 'new'">手动创建</button></div></div>
                 <div v-if="taskForm.paperMode === 'existing'" class="paper-select-panel">
-                  <el-select v-model="taskForm.paperId" placeholder="从试卷管理中选择已创建试卷">
-                    <el-option v-for="paper in paperOptionsForCourse" :key="paper.id" :label="`${paper.title} · ${paper.questionCount}题 · ${paper.totalScore}分`" :value="paper.id" />
+                  <el-select v-model="taskForm.paperId" placeholder="选择试卷">
+                    <el-option v-for="paper in paperOptionsForCourse" :key="paper.id" :label="`${taskTitle(paper.title)}　${paper.questionCount} 题　${paper.totalScore} 分`" :value="paper.id" />
                   </el-select>
-                  <div v-if="selectedPaper" class="paper-score-note"><span>试卷满分</span><strong>{{ selectedPaper.totalScore }} 分</strong></div>
                   <div v-if="!paperOptionsForCourse.length" class="resource-empty-state">暂无可用试卷</div>
                 </div>
                 <div v-else class="compose-paper-entry">
-                  <div><strong>手动创建试卷</strong></div>
                   <el-button type="primary" :icon="Plus" @click="openComposePaper">去手动组卷</el-button>
                 </div>
               </div>
             </section>
           </el-tab-pane>
 
-          <el-tab-pane label="作业上传" name="homework">
+          <el-tab-pane :label="typeLabels.homework" name="homework">
             <section class="task-tab-panel">
               <div class="task-form-grid">
-                <label>任务名称</label><el-input v-model="taskForm.title" placeholder="请输入作业任务名称" />
+                <label>任务名称</label><el-input v-model="taskName" aria-label="任务名称" />
                 <label>起止时间</label><div class="time-range-line"><el-date-picker v-model="taskStartDateTime" type="datetime" format="YYYY年M月D日 HH:mm:ss" value-format="YYYY-MM-DD HH:mm:ss" placeholder="开始时间" class="task-time-picker" /><span>至</span><el-date-picker v-model="taskEndDateTime" type="datetime" format="YYYY年M月D日 HH:mm:ss" value-format="YYYY-MM-DD HH:mm:ss" placeholder="截止时间" class="task-time-picker" /></div>
                 <label>作业要求</label>
-                <el-input v-model="taskForm.description" type="textarea" :rows="2" resize="vertical" placeholder="填写作业要求，或在下方上传附件" />
+                <el-input v-model="taskForm.description" type="textarea" :rows="2" resize="vertical" placeholder="填写作业要求或上传附件" />
               </div>
               <div class="inline-score-panel">
-                <strong>计分设置</strong>
                 <div class="score-inline-grid">
-                  <span>计入成绩</span><el-switch v-model="taskForm.scoreEnabled" active-text="计入" inactive-text="不计入" />
+                  <span>计入成绩</span><el-switch v-model="taskForm.scoreEnabled" aria-label="计入成绩" />
                   <span v-if="taskForm.scoreEnabled">成绩构成</span><el-select v-if="taskForm.scoreEnabled" v-model="taskForm.scoreComponent" placeholder="选择成绩构成"><el-option v-for="option in gradeComponentOptions" :key="option" :label="option" :value="option" /></el-select>
                   <span>满分</span><el-input v-model.number="taskForm.maxScore" inputmode="numeric" class="plain-number-input" placeholder="请输入满分" />
                 </div>
@@ -1436,10 +1426,10 @@ const batchDeleteTasks = async () => {
               <GradingRubric v-if="gradingRubric" v-model="gradingRubric" />
               <div class="task-upload-section">
                 <div class="upload-section-head"><strong>任务附件</strong><div class="resource-mode-switch"><button type="button" :class="{ active: taskForm.resourceMode === 'center' }" @click="taskForm.resourceMode = 'center'">教学资源</button><button type="button" :class="{ active: taskForm.resourceMode === 'upload' }" @click="taskForm.resourceMode = 'upload'">手动上传</button></div></div>
-                <div v-if="taskForm.resourceMode === 'center'" class="resource-select-panel"><el-input v-model="taskForm.resourceKeyword" placeholder="检索文件名 / 教学班 / 知识点" :prefix-icon="Search" clearable /><el-checkbox-group v-model="taskForm.resourceIds" class="resource-mini-list"><el-checkbox v-for="resource in filteredResourceList" :key="resource.id" :label="resource.id" class="resource-mini-item" :value="resource.id"><strong>{{ resource.title }}</strong><span>{{ [resource.sourceClass, getResourceKnowledgeText(resource.knowledgeNodeIds)].filter(Boolean).join(' · ') }}</span></el-checkbox></el-checkbox-group><div v-if="!filteredResourceList.length" class="resource-empty-state">本章暂无匹配资源</div></div>
-                <el-upload v-else class="task-upload-uploader" drag :auto-upload="false" :limit="1" :show-file-list="false" :on-change="handleTaskHomeworkUploadChange"><div class="task-upload-drop"><el-icon><Upload /></el-icon><strong>{{ taskForm.homeworkAttachment || '拖拽文件到此处，或点击上传' }}</strong><span>上传作业要求、模板或项目资料</span></div></el-upload>
+                <div v-if="taskForm.resourceMode === 'center'" class="resource-select-panel"><el-input v-model="taskForm.resourceKeyword" placeholder="检索文件名 / 教学班 / 知识点" :prefix-icon="Search" clearable /><el-checkbox-group v-model="taskForm.resourceIds" class="resource-mini-list"><el-checkbox v-for="resource in filteredResourceList" :key="resource.id" :label="resource.id" class="resource-mini-item" :value="resource.id"><strong>{{ resource.title }}</strong><span>{{ [resource.sourceClass, getResourceKnowledgeText(resource.knowledgeNodeIds)].filter(Boolean).join('　') }}</span></el-checkbox></el-checkbox-group><div v-if="!filteredResourceList.length" class="resource-empty-state">本章暂无匹配资源</div></div>
+                <el-upload v-else class="task-upload-uploader" drag :auto-upload="false" :limit="1" :show-file-list="false" :on-change="handleTaskHomeworkUploadChange"><div class="task-upload-drop"><el-icon><Upload /></el-icon><strong>{{ taskForm.homeworkAttachment || '点击或拖入作业附件' }}</strong></div></el-upload>
               </div>
-              <div class="submission-entry-panel flat-entry-panel"><span>学生提交入口</span><el-checkbox-group v-model="taskForm.submissionModes"><el-checkbox label="file">上传文件</el-checkbox><el-checkbox label="text">填写文字</el-checkbox></el-checkbox-group></div>
+              <div class="submission-entry-panel flat-entry-panel"><span>学生提交入口</span><el-checkbox-group v-model="taskForm.submissionModes"><el-checkbox value="file">上传文件</el-checkbox><el-checkbox value="text">填写文字</el-checkbox></el-checkbox-group></div>
             </section>
           </el-tab-pane>
         </el-tabs>
@@ -1458,7 +1448,6 @@ const batchDeleteTasks = async () => {
 .task-page {
   display: flex;
   flex-direction: column;
-  height: 100%;
   padding: 18px 28px;
   background: #f5f7f8;
   box-sizing: border-box;
@@ -1532,8 +1521,7 @@ const batchDeleteTasks = async () => {
 .table-toolbar :deep(.el-button--primary),
 .task-dialog :deep(.el-button--primary),
 .task-detail-dialog :deep(.el-button--primary),
-.task-submission-dialog :deep(.el-button--primary),
-.task-pagination :deep(.el-pagination.is-background .el-pager li.is-active) {
+.task-submission-dialog :deep(.el-button--primary) {
   --el-button-bg-color: var(--el-color-primary);
   --el-button-border-color: var(--el-color-primary);
   --el-button-hover-bg-color: var(--el-color-primary-dark-2);
@@ -1542,16 +1530,7 @@ const batchDeleteTasks = async () => {
   border-color: var(--el-color-primary);
 }
 
-.table-card {
-  flex: 1 0 260px;
-  min-height: 0;
-}
-
 .table-card :deep(.el-card__body) {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  grid-template-columns: minmax(0, 1fr);
-  height: 100%;
   padding: 0;
 }
 
@@ -1603,23 +1582,6 @@ const batchDeleteTasks = async () => {
   color: #20363e;
 }
 
-.task-table :deep(.cell) { padding-inline: 8px }
-.task-table :deep(.el-table__header th) {
-  height: 42px;
-  background: #f3f7f7;
-  color: #20363e;
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.task-table :deep(.el-table__row) {
-  height: 64px;
-}
-
-.task-table :deep(.el-table__cell) {
-  color: #20363e;
-}
-
 .task-title-cell {
   display: flex;
   flex-direction: column;
@@ -1631,48 +1593,14 @@ const batchDeleteTasks = async () => {
   font-size: 15px;
 }
 
-.task-title-cell span, .task-title-cell details {
+.task-meta { display: flex; gap: 4px; flex-wrap: wrap; }
+.task-title-cell > span {
   color: #546971;
   font-size: 13px;
-}
-.task-title-cell span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-.task-title-cell summary { cursor: pointer; width: fit-content; color: var(--el-color-primary) }
-.task-title-cell summary:hover { text-decoration: underline }
-
-.status-tag {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 72px;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.status-draft { background: #f1f5f9; color: #64748b; }
-.status-published { background: #eaf7f5; color: #147c73; }
-.status-ending { background: #fff7ed; color: #c2410c; }
-.status-grading { background: #eff6ff; color: #1d4ed8; }
-.status-reviewed { background: #fff5e7; color: #b76a08; }
-.status-ended { background: #f1f5f9; color: #475569; }
-
-.grade-publish-tag {
-  display: inline-flex;
   white-space: nowrap;
-  min-width: 58px;
-  height: 26px;
-  align-items: center;
-  justify-content: center;
-  padding: 0 5px;
-  border-radius: 5px;
-  font-size: 12px;
-  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-
-.grade-publish-tag.is-counted { background: #e8f8f5; color: #16867c; }
-.grade-publish-tag.is-not-counted { background: #f1f5f9; color: #64748b; }
 
 .progress-cell {
   display: grid;
@@ -1686,49 +1614,16 @@ const batchDeleteTasks = async () => {
   font-size: 12px;
 }
 
-.review-count {
-  color: #c2410c;
-}
-
 .table-actions {
   display: flex;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .table-actions :deep(.el-button) {
   padding-inline: 6px;
   margin: 0;
-  border-radius: 6px;
 }
-
-.task-pagination {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  padding: 10px 18px;
-  border-top: 1px solid #edf1f7;
-}
-
-.total-text {
-  flex-shrink: 0;
-  color: #20363e;
-  font-size: 15px;
-}
-
-.task-pagination :deep(.el-pagination) {
-  --el-pagination-font-size: 14px;
-  --el-pagination-button-width: 32px;
-  --el-pagination-button-height: 32px;
-  --el-pagination-button-bg-color: #ffffff;
-  --el-pagination-hover-color: var(--el-color-primary);
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-
-
 
 .task-knowledge-panel {
   display: grid;
@@ -1748,13 +1643,6 @@ const batchDeleteTasks = async () => {
   font-size: 15px;
 }
 
-.task-knowledge-panel span {
-  display: block;
-  margin-top: 6px;
-  color: #64748b;
-  font-size: 12px;
-  line-height: 1.6;
-}
 .task-form {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -2165,7 +2053,6 @@ const batchDeleteTasks = async () => {
 .suffix-input-row > span,
 .switch-field-row > span,
 .upload-section-head > span,
-.task-upload-drop > span,
 .empty-task-panel > span {
   color: #64748b;
   font-size: 14px;
@@ -2189,12 +2076,6 @@ const batchDeleteTasks = async () => {
   background: #ffffff;
 }
 
-.inline-score-panel {
-  display: grid;
-  gap: 14px;
-}
-
-.inline-score-panel > strong,
 .upload-section-head > strong,
 .empty-task-panel > strong {
   color: #20363e;
@@ -2203,7 +2084,7 @@ const batchDeleteTasks = async () => {
 
 .score-inline-grid {
   display: grid;
-  grid-template-columns: 76px minmax(120px, 180px) 76px minmax(180px, 1fr) 48px minmax(120px, 180px);
+  grid-template-columns: 76px 64px 76px minmax(180px, 1fr) 48px minmax(120px, 180px);
   gap: 12px;
   align-items: center;
 }
@@ -2219,47 +2100,8 @@ const batchDeleteTasks = async () => {
   gap: 14px;
 }
 
-.paper-score-note {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 14px;
-  border-radius: 8px;
-  background: #f8fafc;
-  color: #52637a;
-  font-weight: 700;
-}
-
-.paper-score-note strong {
-  color: #20363e;
-  font-size: 16px;
-}
-
 .compose-paper-entry {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  min-height: 72px;
-  padding: 14px 16px;
-  border: 1px solid #e2e8f0;
-  border-radius: 7px;
-  background: #f8fbff;
-}
-
-.compose-paper-entry div {
-  display: grid;
-  gap: 5px;
-}
-
-.compose-paper-entry strong {
-  color: #20363e;
-  font-size: 15px;
-}
-
-.compose-paper-entry span {
-  color: #64748b;
-  font-size: 13px;
 }
 
 .upload-section-head {
